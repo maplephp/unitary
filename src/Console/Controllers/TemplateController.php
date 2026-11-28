@@ -4,6 +4,7 @@ namespace MaplePHP\Unitary\Console\Controllers;
 
 use MaplePHP\Prompts\Themes\Blocks;
 
+/** @api Default template controller for custom console routes. */
 class TemplateController extends DefaultController
 {
     /**

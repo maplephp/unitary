@@ -4,6 +4,7 @@ namespace MaplePHP\Unitary\Interfaces;
 
 use Psr\Http\Message\StreamInterface;
 use MaplePHP\Unitary\TestCase;
+use MaplePHP\Unitary\TestUnit;
 
 interface BodyInterface
 {
@@ -52,7 +53,7 @@ interface BodyInterface
     /**
      * Should contain an array with tests
      *
-     * @param array $tests
+     * @param array<array-key, TestUnit> $tests
      * @return void
      */
     public function setTests(array $tests): void;
@@ -66,7 +67,7 @@ interface BodyInterface
     public function setShow(bool $show): void;
 
     /**
-     * Will expect to catch an unauthorized output outside the main stream
+     * Receive output captured by the runner outside the main stream
      *
      * @param string $addToOutput
      * @return string

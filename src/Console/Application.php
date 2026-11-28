@@ -7,6 +7,7 @@ use MaplePHP\Container\Container;
 use MaplePHP\Http\Environment;
 use MaplePHP\Http\ServerRequest;
 use MaplePHP\Http\Uri;
+use MaplePHP\Unitary\Support\Helpers;
 use MaplePHP\Emitron\Kernel as EmitronKernel;
 use MaplePHP\Unitary\Console\Middlewares\{AddCommandMiddleware,
     CheckAllowedProps,
@@ -18,22 +19,19 @@ final class Application
 {
     private array $middlewares = [
         AddCommandMiddleware::class,
-        ConfigPropsMiddleware::class,
         CheckAllowedProps::class,
+        ConfigPropsMiddleware::class,
         LocalMiddleware::class,
         CliInitMiddleware::class
     ];
 
     public function __construct()
     {
-        // Default config
-        if(is_file(__DIR__ . '/../../../../../unitary.config.php')) {
-            // From the vendor dir
-            EmitronKernel::setConfigFilePath(__DIR__ . '/../../../../../unitary.config.php');
-        } else {
-            // From the repo dir
-            EmitronKernel::setConfigFilePath(__DIR__ . '/../../unitary.config.php');
-        }
+        $directory = getcwd();
+        $projectConfig = $directory === false ? null : Helpers::projectDirectory($directory) . '/unitary.config.php';
+        EmitronKernel::setConfigFilePath($projectConfig !== null && is_file($projectConfig)
+            ? $projectConfig
+            : __DIR__ . '/../../unitary.config.php');
         EmitronKernel::setRouterFilePath(__DIR__ . "/ConsoleRouter.php");
     }
 

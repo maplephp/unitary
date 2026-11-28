@@ -2,15 +2,20 @@
 
 namespace MaplePHP\Unitary\Console\Controllers;
 
-use MaplePHP\Unitary\Discovery\TestDiscovery;
-use MaplePHP\Unitary\Renders\CliRenderer;
-use MaplePHP\Unitary\Console\Services\RunTestService;
+use MaplePHP\Unitary\Console\ConsoleBindings;
 use Psr\Http\Message\ResponseInterface;
 use MaplePHP\Prompts\Themes\Blocks;
-use MaplePHP\Unitary\Renders\JUnitRenderer;
 
+/** @api Default help controller, replaceable through configuration or custom routes. */
 class HelpController extends DefaultController
 {
+    public function notFound(ResponseInterface $response): ResponseInterface
+    {
+        $keyword = ConsoleBindings::cliKeyword($this->request);
+        $this->command->error("Unknown command '$keyword'.");
+        $this->index();
+        return $response->withStatus(PHP_SAPI === 'cli' ? 1 : 404);
+    }
 
     /**
      * Main help page
@@ -28,10 +33,10 @@ class HelpController extends DefaultController
                 ->addOption("--help", "Display this help message.")
                 ->addOption("--show=<hash|name>", "Run a specific test by hash or test name.")
                 ->addOption("--errors-only", "Show only failing tests, hide passed ones.")
-                ->addOption("--path=<path>", "Set test path (absolute or relative).")
-                ->addOption("--exclude=<patterns>", "Exclude files or directories (comma-separated, relative to --path).")
-                ->addOption("--discover-pattern", "Override test discovery pattern (`tests/` directories or default: `unitary-*.php` files).")
-                ->addOption("--smart-search", "If no tests are found in a subdirectory, Unitary will traverse down to locate tests automatically.")
+                ->addOption("--path=<path>", "Search a directory or run a single PHP file.")
+                ->addOption("--exclude=<patterns>", "Exclude files or directories using comma-separated patterns relative to the directory being scanned. Vendor directories are always excluded.")
+                ->addOption("--discover-pattern=<pattern>", "Match filenames such as *Spec.php, paths such as tests/*Spec.php, or directories such as tests/. Defaults to unitary-*.php.")
+                ->addOption("--smart-search", "Search from a directory or source file and try parent directories up to the project root when no tests are found.")
                 ->addOption("--type", "default (cli), junit or xml")
                 ->addOption("--always-show-files", "Always display full test file paths, even for passing tests.")
                 ->addOption("--timezone=<region/city>", "Set default timezone (e.g. `Europe/Stockholm`). Affects date handling.")
@@ -63,7 +68,7 @@ class HelpController extends DefaultController
                     "php vendor/bin/unitary --show=YourNameHere",
                     "Run a manually named test case"
                 )->addExamples(
-                    'php vendor/bin/unitary --path="tests/" --exclude="tests/legacy/*,*/extras/*"',
+                    'php vendor/bin/unitary --path="tests/" --exclude="legacy/,extras/"',
                     'Run all tests under "tests/" excluding specified directories'
                 );
         });

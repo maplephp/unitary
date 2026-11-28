@@ -1,8 +1,6 @@
 # Unitary – Evidence-Driven PHP Testing Framework
 
-Unitary is a modern PHP testing framework for developers who value speed, precision, and full control. No configuration. No clutter. Just a clean, purpose-built core that can execute 100,000+ tests per second and scales smoothly from quick sanity checks to full integration suites.
-
-Mocking, validation, and assertions are built in from the start, with no plugins, adapters, or bootstrapping required. The CLI is fast and intuitive, the workflow is consistent, and getting started takes seconds. Whether you are validating a single function or an entire system, Unitary lets you move quickly and test with confidence.
+Unitary is a PHP 8.2+ testing framework with a standalone CLI, fluent expectations, built-in test doubles, JUnit reporting and optional Xdebug line coverage. Install it with Composer and create a `unitary-*.php` file to run your first test.
 
 ![Prompt demo](http://wazabii.se/github-assets/unitary/unitary-cli-states.png)
 
@@ -35,35 +33,6 @@ group("Your grouped test subject", function (TestCase $case) {
 
 ---
 
-## Next-Gen PHP Testing Framework
-
-Unitary is a lightning-fast, developer-first testing framework for PHP, built from the ground up with zero third-party dependencies and a highly optimized core, not just a wrapper around legacy tools.
-
-> 🚀 *Test 100,000+ cases in \~1 second. No config. No bloat. Just results.*
-
----
-
-## 🔧 Why Use Unitary?
-
-* **Works out of the box** – No setup, no config files.
-* **Not built on PHPUnit** – Unitary is a standalone framework.
-* **100% agnostic** – Every sub-library is purpose-built for speed and control.
-* **First-class CLI** – Intuitive test runner that works across platforms.
-* **Powerful validation** – Built-in expectation engine, assert support, and structured output.
-* **Mocking included** – No external mocking libraries needed.
-* **Super low memory usage** – Ideal for local runs and parallel CI jobs.
-
----
-
-## ⚡ Lightning-fast Performance
-
-Unitary runs large test suites in a fraction of the time — even **100,000+** tests in just **1 second**.
-
-🚀 That’s up to 50× faster than the most widely used testing frameworks. 
-
----
-
-
 ## Getting Started (Under 1 Minute)
 
 Set up your first test in three easy steps:
@@ -85,7 +54,8 @@ Create a file like `tests/unitary-request.php`. Unitary automatically scans all 
 Paste this test boilerplate to get started:
 
 ```php
-use MaplePHP\Unitary\{TestCase};
+use MaplePHP\Http\Request;
+use MaplePHP\Unitary\TestCase;
 
 group("HTTP Request", function(TestCase $case) {
 
@@ -98,7 +68,7 @@ group("HTTP Request", function(TestCase $case) {
 });
 ```
 
-> 💡 Tip: Run `php vendor/bin/unitary --template` to auto-generate this boilerplate code.
+> 💡 Tip: Run `php vendor/bin/unitary template` to print a test template.
 
 ---
 
@@ -107,6 +77,17 @@ group("HTTP Request", function(TestCase $case) {
 ```bash
 php vendor/bin/unitary
 ```
+
+Use `--path=tests/` to scan a directory or `--path=tests/ExampleSpec.php` to run a single PHP file.
+Use `--discover-pattern='*Spec.php'` to match filenames, `--discover-pattern='tests/*Spec.php'`
+to match paths relative to the directory being scanned, or `--discover-pattern='tests/'` to
+find PHP files in directories named `tests` at any depth. `--exclude='legacy/,archive'`
+excludes those paths relative to the directory being scanned. Directory scans skip `vendor/` and registered Composer dependency directories.
+
+With `--smart-search`, a PHP file that matches the discovery pattern runs on its own. Other
+files start the search in their containing directory. If a directory yields no tests, Unitary
+tries its parents up to the nearest directory containing `composer.json` or `unitary.config.php`,
+using the working directory as the boundary when neither file exists.
 
 #### Need help?
 
@@ -122,7 +103,7 @@ With that, you are ready to create your own tests!
 
 ---
 
-## 📅 Latest Release
+## 📅 Version 2
 
 **v2.0.0**
 This release marks Unitary’s transition from a testing utility to a full framework. With the core in place, expect rapid improvements in upcoming versions.
@@ -151,7 +132,7 @@ This full control means everything works together, no patching, no adapters and 
 
 > **Test everything. All the time. Without friction.**
 
-TDD becomes natural when your test suite runs in under a second, even with 100,000 cases. No more cherry-picking. No more skipping.
+Run a focused group while editing and the full suite before integrating changes.
 
 ---
 

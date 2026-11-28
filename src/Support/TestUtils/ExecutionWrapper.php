@@ -16,6 +16,7 @@ use BadMethodCallException;
 use Closure;
 use Exception;
 use MaplePHP\Container\Reflection;
+use MaplePHP\Unitary\Support\Helpers;
 use ReflectionException;
 
 abstract class ExecutionWrapper
@@ -50,11 +51,7 @@ abstract class ExecutionWrapper
      */
     public function bind(Closure $call): Closure
     {
-        $closure = $call->bindTo($this->instance);
-        if (!is_callable($closure)) {
-            throw new Exception("Closure is not callable.");
-        }
-        return $closure;
+        return Helpers::bindCallback($call, $this->instance);
     }
 
     /**
@@ -73,11 +70,7 @@ abstract class ExecutionWrapper
                 "' and therefore cannot be overridden or called."
             );
         }
-        $call = $call->bindTo($this->instance);
-        if (!is_callable($call)) {
-            throw new Exception("Closure is not callable.");
-        }
-        $this->methods[$method] = $call;
+        $this->methods[$method] = $this->bind($call);
         return $this;
     }
 
@@ -97,12 +90,7 @@ abstract class ExecutionWrapper
                 "'. Use the 'override' method in TestWrapper instead."
             );
         }
-        $call = $call->bindTo($this->instance);
-        if (!is_callable($call)) {
-            throw new Exception("Closure is not callable.");
-        }
-
-        $this->methods[$method] = $call;
+        $this->methods[$method] = $this->bind($call);
         return $this;
     }
 
@@ -130,12 +118,12 @@ abstract class ExecutionWrapper
      * Access the wrapped class and a new possible added method
      *
      * @param string $name
-     * @param ...$arguments
+     * @param mixed ...$arguments
      * @return mixed
      */
     public function this(string $name, ...$arguments): mixed
     {
-        return $this->methods[$name](...$arguments);
+        return $this->__call($name, $arguments);
     }
 
     /**

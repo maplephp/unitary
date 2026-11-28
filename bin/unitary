@@ -7,25 +7,21 @@
 use MaplePHP\Blunder\Handlers\CliHandler;
 use MaplePHP\Unitary\Console\Application;
 
-
-$autoload = __DIR__ . '/../../../../vendor/autoload.php';
-$autoload = is_file($autoload) ? $autoload : __DIR__ . '/../vendor/autoload.php';
-$autoload = realpath($autoload);
-
-if (!$autoload || !is_file($autoload)) {
-    if (!empty($GLOBALS['_composer_autoload_path'])) {
-        $autoload = $GLOBALS['_composer_autoload_path'];
-    } else {
-        fwrite(STDERR, "Autoloader not found. Run `composer install`.\n");
-        exit(1);
-    }
+// Composer's proxy identifies the consumer autoloader, including custom vendor directories.
+$autoload = $GLOBALS['_composer_autoload_path'] ?? __DIR__ . '/../vendor/autoload.php';
+if (!is_file($autoload)) {
+    $autoload = dirname(__DIR__, 3) . '/autoload.php';
+}
+if (!is_file($autoload)) {
+    fwrite(STDERR, "Autoloader not found. Run `composer install`.\n");
+    exit(1);
 }
 
 require $autoload;
 
-$app = (new Application())
-        ->withErrorHandler(new CliHandler())
-        ->boot([
-            "argv" => $argv,
-            "dir" => getcwd()
-        ]);
+(new Application())
+    ->withErrorHandler(new CliHandler())
+    ->boot([
+        "argv" => $argv,
+        "dir" => getcwd()
+    ]);

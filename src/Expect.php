@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 namespace MaplePHP\Unitary;
 
+use AssertionError;
 use Exception;
 use Throwable;
 use MaplePHP\Validate\ValidationChain;
@@ -27,6 +28,16 @@ class Expect extends ValidationChain
     private ?array $trace = null;
 	private bool $valueHasBeenSet = false;
 
+    public function __construct(mixed $value = null)
+    {
+        // check() starts with a placeholder null. Only a value set by the callback counts.
+        if (func_num_args() === 0) {
+            parent::setValue(null);
+        } else {
+            parent::__construct($value);
+        }
+    }
+
     /**
      * Static init validation chain
      *
@@ -39,16 +50,20 @@ class Expect extends ValidationChain
     }
 
 	/**
-	 * Set a value
+	 * Value setter used by the validation chain and overridable by custom expectations.
+	 * Use against() when writing tests.
 	 *
-	 * @deprecated Use against() instead
 	 * @param mixed $value
 	 * @return self
 	 */
+	#[\Override]
 	public function setValue(mixed $value): self
 	{
 		$this->valueHasBeenSet = true;
-		return parent::setValue($value);
+		$this->except = null;
+		$this->initValue = null;
+		parent::setValue($value);
+		return $this;
 	}
 
 	/**
@@ -59,8 +74,7 @@ class Expect extends ValidationChain
 	 */
 	public function against(mixed $value): self
 	{
-		$this->valueHasBeenSet = true;
-		return parent::setValue($value);
+		return $this->setValue($value);
 	}
 
 	/**
@@ -107,6 +121,9 @@ class Expect extends ValidationChain
      */
     public function setTestFeed(TestUnit $test, array $listArr, ?string $message = null): TestUnit
     {
+        if ($message !== null && $test->getMessage() === '') {
+            $test->describe($message);
+        }
         foreach ($listArr as $list) {
             if (is_bool($list)) {
                 $item = new TestItem();
@@ -136,6 +153,7 @@ class Expect extends ValidationChain
      * @return void
      * @throws \ErrorException
      */
+    #[\Override]
     public function validate(?string $description = null): void
     {
         $test = new TestUnit($description);
@@ -152,18 +170,21 @@ class Expect extends ValidationChain
      * @return void
      * @throws \ErrorException
      */
+    #[\Override]
     public function assert(?string $description = null): void
     {
         if ($this->testCase === null) {
-            // Assert inherits the test configuration from below due to the internal flow of validate()
-            assert($this->isValid(), $description);
+            if (!$this->isValid()) {
+                throw new AssertionError($description ?? 'Assertion failed');
+            }
+            return;
         }
         $list = $this->getError();
         $test = new TestUnit($description);
         $value = ($this->getInitValue() !== null) ? $this->getInitValue() : $this->getValue();
         $test->setTestValue($value);
-        $this->testCase?->assert($description);
-        $this->testCase?->setTest($this->setTestFeed($test, $list, $description), $this->trace);
+        $this->testCase->assert($description);
+        $this->testCase->setTest($this->setTestFeed($test, $list, $description), $this->trace);
     }
 
     /**
@@ -176,7 +197,7 @@ class Expect extends ValidationChain
     public function isThrowable(string|object|callable $compare): self
     {
         if ($except = $this->getException()) {
-            $this->against($except);
+            parent::setValue($except);
         }
         /** @psalm-suppress PossiblyInvalidCast */
         $this->validateExcept(__METHOD__, $compare, fn() => $this->isClass((string)$compare));
@@ -193,7 +214,7 @@ class Expect extends ValidationChain
     public function hasThrowableMessage(string|callable $compare): self
     {
         if ($except = $this->getException()) {
-            $this->against($except->getMessage());
+            parent::setValue($except->getMessage());
         }
         /** @psalm-suppress PossiblyInvalidCast */
         $this->validateExcept(__METHOD__, $compare, fn() => $this->isEqualTo($compare));
@@ -210,7 +231,7 @@ class Expect extends ValidationChain
     public function hasThrowableCode(int|callable $compare): self
     {
         if ($except = $this->getException()) {
-            $this->against($except->getCode());
+            parent::setValue($except->getCode());
         }
         /** @psalm-suppress PossiblyInvalidCast */
         $this->validateExcept(__METHOD__, $compare, fn() => $this->isEqualTo($compare));
@@ -228,7 +249,7 @@ class Expect extends ValidationChain
     {
         if ($except = $this->getException()) {
             $value = method_exists($except, 'getSeverity') ? $except->getSeverity() : 0;
-            $this->against($value);
+            parent::setValue($value);
         }
         /** @psalm-suppress PossiblyInvalidCast */
         $this->validateExcept(__METHOD__, $compare, fn() => $this->isEqualTo($compare));
@@ -245,7 +266,7 @@ class Expect extends ValidationChain
     public function hasThrowableFile(string|callable $compare): self
     {
         if ($except = $this->getException()) {
-            $this->against($except->getFile());
+            parent::setValue($except->getFile());
         }
         /** @psalm-suppress PossiblyInvalidCast */
         $this->validateExcept(__METHOD__, $compare, fn() => $this->isEqualTo($compare));
@@ -262,7 +283,7 @@ class Expect extends ValidationChain
     public function hasThrowableLine(int|callable $compare): self
     {
         if ($except = $this->getException()) {
-            $this->against($except->getLine());
+            parent::setValue($except->getLine());
         }
         /** @psalm-suppress PossiblyInvalidCast */
         $this->validateExcept(__METHOD__, $compare, fn() => $this->isEqualTo($compare));
@@ -282,6 +303,12 @@ class Expect extends ValidationChain
         $pos = strrpos($name, '::');
         $name = ($pos !== false) ? substr($name, $pos + 2) : $name;
         $this->mapErrorValidationName($name);
+        if ($this->except === false) {
+            // No throwable means there is no property for the comparison to validate.
+            parent::setValue(null);
+            $this->validateWith('isString', []);
+            return $this;
+        }
         if (is_callable($compare)) {
             $compare($this);
         } else {
@@ -292,9 +319,6 @@ class Expect extends ValidationChain
             $this->initValue = $this->getValue();
         }
 
-        if ($this->except === false) {
-            $this->against(null);
-        }
         return $this;
     }
 

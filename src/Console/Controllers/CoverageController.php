@@ -4,10 +4,13 @@ namespace MaplePHP\Unitary\Console\Controllers;
 
 use Psr\Http\Message\ResponseInterface;
 use MaplePHP\Prompts\Themes\Blocks;
+use MaplePHP\Unitary\Console\ConsoleBindings;
+use MaplePHP\Unitary\Support\Helpers;
 use MaplePHP\Unitary\Console\Services\RunTestService;
 use MaplePHP\Unitary\Renders\SilentRender;
 use MaplePHP\Unitary\Support\TestUtils\CodeCoverage;
 
+/** @api Default coverage controller for custom console routes. */
 class CoverageController extends DefaultController
 {
     /**
@@ -20,18 +23,32 @@ class CoverageController extends DefaultController
             return $response;
         }
 
-        $coverage = new CodeCoverage($this->container->get("request")->getUri()->getDir());
-        $coverage->start($this->path !== false ? $this->path : null);
-        $handler = new SilentRender();
-        $response = $service->run($handler);
-        $coverage->end();
-
+        $workingDir = ConsoleBindings::workingDirectory($this->request);
+        $project = Helpers::projectDirectory($workingDir);
+        $coverage = new CodeCoverage($project);
+        $source = ConsoleBindings::stringProp($this->props, 'coveragePath');
+        if ($source !== null) {
+            $base = isset($this->args['coverage-path']) ? $workingDir : $project;
+            $source = Helpers::resolvePath($source, $base);
+            if (realpath($source) === false) {
+                $this->command->error("Coverage path does not exist: " . $source);
+                return $response->withStatus(PHP_SAPI === 'cli' ? 1 : 400);
+            }
+        }
+        $coverage->start($source ?? $coverage->sourceDirectoryForTests(is_string($this->path) ? $this->path : false));
+        if ($coverage->hasIssue()) {
+            $this->command->error("Error: Code coverage is not reachable");
+            $this->command->error("Reason: " . $coverage->getIssue()->message());
+            return $response->withStatus(PHP_SAPI === 'cli' ? 1 : 503);
+        }
+        try {
+            $response = $service->run(new SilentRender());
+        } finally {
+            $coverage->end();
+        }
         $result = $coverage->getResponse();
         if ($result !== false) {
             $this->outputBody($result);
-        } else {
-            $this->command->error("Error: Code coverage is not reachable");
-            $this->command->error("Reason: " . $coverage->getIssue()->message());
         }
         $this->command->message("");
 
@@ -39,7 +56,7 @@ class CoverageController extends DefaultController
     }
 
     /**
-     * Help page for Audit
+     * Help page for coverage
      *
      * @return void
      */
@@ -49,11 +66,14 @@ class CoverageController extends DefaultController
         $blocks->addSpace();
         $blocks->addHeadline("--- Unitary Code Coverage Help ---");
         $blocks->addText("Code coverage shows how much of your code was executed during tests, helping you see what’s tested and what isn’t.", "grey");
+        $blocks->addSection("Options", function (Blocks $inst) {
+            return $inst->addOption("--coverage-path=<path>", "Limit measured source files independently of --path.");
+        });
         $blocks->addSection("Some examples", function (Blocks $inst) {
             return $inst
                 ->addExamples(
                     "php vendor/bin/unitary coverage",
-                    "Scan project for untested code"
+                    "Measure executed lines in project files loaded during tests"
                 );
         });
         $blocks->addSpace();
@@ -62,16 +82,16 @@ class CoverageController extends DefaultController
     /**
      * Will output the main body response in CLI
      *
-     * @param array $result
+     * @param array{totalLines: int, executedLines: int, percent: float|int} $result
      * @return void
      */
     private function outputBody(array $result): void
     {
         $block = new Blocks($this->command);
         $block->addSection("Code coverage", function (Blocks $block) use ($result) {
-            return $block->addList("Total lines:", $result['totalLines'])
-                ->addList("Executed lines:", $result['executedLines'])
-                ->addList("Code coverage percent:", $result['percent'] . "%");
+            return $block->addList("Total lines:", (string)$result['totalLines'])
+                ->addList("Executed lines:", (string)$result['executedLines'])
+                ->addList("Code coverage percent:", (string)$result['percent'] . "%");
         });
     }
 }

@@ -25,16 +25,21 @@
     "test": "php bin/unitary"
   },
   "require": {
-    "php": ">=8.0",
+    "php": ">=8.2",
     "composer/semver": "^3.4",
     "maplephp/blunder": "^1.3",
     "maplephp/dto": "^3.1",
     "maplephp/emitron": "^1.0",
     "maplephp/http": "^2.0",
-    "maplephp/validate": "^2.0",
+    "maplephp/validate": "^2.0.1",
     "maplephp/prompts": "^1.2",
     "maplephp/container": "^2.0",
     "maplephp/cache": "^2.0"
+  },
+  "suggest": {
+    "ext-curl": "Required to fetch security advisories from Packagist.",
+    "ext-xdebug": "Required to measure code coverage.",
+    "ext-xmlwriter": "Required to generate JUnit XML reports."
   },
   "autoload": {
     "files": [

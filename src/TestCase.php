@@ -50,13 +50,18 @@ final class TestCase
 	private const EXCLUDE_VALIDATE = ["return"];
 	private mixed $value;
 	private TestConfig $config;
+	/** @var list<TestUnit> */
 	private array $test = [];
 	private int $count = 0;
 	private ?Closure $bind = null;
+	/** Shared by withMock() clones during a group callback. @var object{current: ?self}|null */
+	private ?object $dispatch = null;
 	private ?string $error = null;
 	private array $warning = [];
 	private bool $assert = false;
+	/** @var list<array{trace: ?array, call: Closure}> */
 	private array $deferredValidation = [];
+	/** @var MockBuilder<T>|null */
 	private ?MockBuilder $mocker = null;
 	private int $hasError = 0;
 	private int $skipped = 0;
@@ -104,7 +109,7 @@ final class TestCase
 	 */
 	public function bind(Closure $bind, bool $bindToClosure = false): void
 	{
-		$this->bind = ($bindToClosure) ? $bind->bindTo($this) : $bind;
+		$this->bind = ($bindToClosure) ? Helpers::bindCallback($bind, $this) : $bind;
 	}
 
 
@@ -199,16 +204,6 @@ final class TestCase
 	}
 
 	/**
-	 * Sets the assertion error flag to true
-	 *
-	 * @return void
-	 */
-	private function setAsAssert(): void
-	{
-		$this->hasAssertError = true;
-	}
-
-	/**
 	 * Gets the current state of the assertion error flag
 	 *
 	 * @return bool
@@ -283,7 +278,7 @@ final class TestCase
 	 * Will dispatch the case tests and return them as an array
 	 *
 	 * @param self $row
-	 * @return array
+	 * @return list<TestUnit>
 	 * @throws BlunderErrorException
 	 * @throws Throwable
 	 */
@@ -293,46 +288,46 @@ final class TestCase
 		$test = $this->bind;
 		$start = microtime(true);
 		$memStart = memory_get_usage();
-		$newInst = null;
 
-		if ($test !== null) {
-			try {
-				if ($this->getConfig()->skip) {
-					$this->incrementSkipped();
-				}
-				$newInst = $test($this);
-				//$inst = ($newInst instanceof self) ? $newInst : $this;
-
-			} catch (AssertionError $e) {
-				$newInst = $this->createTraceError($e, "Assertion failed");
-				$newInst->setAsAssert();
-
-			} catch (Throwable $e) {
-				if (str_contains($e->getFile(), "eval()")) {
-					throw new BlunderErrorException($e->getMessage(), (int)$e->getCode());
-				}
-
-				if (!($e instanceof BlunderSilentException)) {
-					if ($this->failFast) {
-						throw $e;
-					}
-					$trace = ($e instanceof BlunderErrorException) ? $e->getTracedLine() : [
-						"file" => $e->getFile(),
-						"line" => $e->getLine()
-					];
-					$newInst = $this->createTraceError($e, trace: $trace);
-					$newInst->incrementError();
-				}
+		$this->dispatch = (object)['current' => $this];
+		try {
+			if ($test === null) {
+				return $row->test;
 			}
-			if ($newInst instanceof self) {
-				$row = $newInst;
+			if ($this->getConfig()->skip) {
+				$this->incrementSkipped();
 			}
+			$result = $test($this);
+			if ($result instanceof self) {
+				$row = $result;
+			}
+		} catch (BlunderSilentException) {
+			// An interrupted callback cannot return the withMock() clone that recorded its assertion.
+			$row = $this->dispatch->current;
+		} catch (Throwable $e) {
+			$row = $this->dispatch->current;
+			if (!$this->failFast || $row->getThrowable()?->getException() !== $e) {
+				$row->recordThrowable($e);
+			}
+			if ($this->failFast && !($e instanceof AssertionError)) {
+				throw $e;
+			}
+		} finally {
+			$this->dispatch->current = null;
+			$this->dispatch = null;
+			$row->memory = (float)(memory_get_usage() - $memStart);
+			$row->duration = microtime(true) - $start;
 		}
 
-		$this->memory = (float)(memory_get_usage() - $memStart);
-		$this->duration = (float)(microtime(true) - $start);
+		return $row->test;
+	}
 
-		return $this->test;
+	private function trackActiveCase(): void
+	{
+		$dispatch = $this->dispatch;
+		if ($dispatch !== null && $dispatch->current !== null) {
+			$dispatch->current = $this;
+		}
 	}
 
 	/**
@@ -353,32 +348,17 @@ final class TestCase
 	/**
 	 * Check a value against a validation
 	 *
-	 * @param Closure $value
+	 * @param Closure(Expect, Traverse): mixed $validation
 	 * @param string|null $describe
-	 * @return void
+	 * @return TestUnit
 	 * @throws ErrorException
 	 */
 	public function check(Closure $validation, ?string $describe = null): TestUnit
 	{
-
-		$expectInst = null;
 		$this->describe($describe);
-		$this->testUnit = $this->expectAndValidate(null, function (mixed $value, Expect $inst) use ($validation, &$expectInst) {
-			$expectInst = $inst;
+		$this->testUnit = $this->expectAndValidate(null, function (mixed $value, Expect $inst) use ($validation): mixed {
 			return $validation($inst, new Traverse($value));
-		}, $this->error);
-
-		$this->expect = $expectInst;
-
-		// Throw error if the value never set
-		if (!$this->expect->hasValueBeenSet()) {
-			$blunderSoftException = new BlunderSoftException(
-				"You must set the value with `against(\"YourValue\")` method before " .
-				"chaining validation methods."
-			);
-			$this->testUnit->setThrowable(new ExceptionItem($blunderSoftException));
-		}
-		$this->testUnit->setTestValue($this->expect->getValue());
+		}, $this->error, requiresValue: true);
 		return $this->testUnit;
 	}
 
@@ -387,14 +367,14 @@ final class TestCase
 	 * DEPRECATED: Add a test unit validation using the provided expectation and validation logic
 	 *
 	 * @param mixed $expect The expected value
-	 * @param Closure(Expect, Traverse): bool $validation
+	 * @param Closure(Expect, Traverse): mixed $validation
 	 * @return TestUnit
 	 * @throws ErrorException
 	 * @deprecated Use `check(Closure)` instead
 	 */
 	public function validate(mixed $expect, Closure $validation): TestUnit
 	{
-		$this->testUnit = $this->expectAndValidate($expect, function (mixed $value, Expect $inst) use ($validation) {
+		$this->testUnit = $this->expectAndValidate($expect, function (mixed $value, Expect $inst) use ($validation): mixed {
 			return $validation($inst, new Traverse($value));
 		}, $this->error);
 		return $this->testUnit;
@@ -403,14 +383,12 @@ final class TestCase
 	/**
 	 * Executes a test case at runtime by validating the expected value.
 	 *
-	 * Accepts either a validation array (method => arguments) or a Closure
-	 * containing multiple inline assertions. If any validation fails, the test
+	 * Accepts a closure containing multiple inline assertions. If any validation fails, the test
 	 * is marked as invalid and added to the list of failed tests.
 	 *
 	 * @param mixed $expect The value to test.
-	 * @param array|Closure $validation A list of validation methods with arguments,
-	 *                                   or a closure defining the test logic.
-	 * @param string|TestUnit|null $message Optional custom message for test reporting.
+	 * @param Closure $validation The test logic.
+	 * @param string|null $message Optional custom message for test reporting.
 	 * @param string|null $description
 	 * @param array|null $trace
 	 * @return TestUnit
@@ -421,16 +399,33 @@ final class TestCase
 		Closure     $validation,
 		string|null $message = null,
 		?string     $description = null,
-		?array      $trace = null
+		?array      $trace = null,
+		bool        $requiresValue = false
 	): TestUnit
 	{
 		$this->value = $expect;
 		$test = new TestUnit($message);
-		//$test->setTestValue($this->value);
-		$validPool = new Expect($this->value);
-		$listArr = $this->buildClosureTest($validation, $validPool, $test, $description);
-		$test = $validPool->setTestFeed($test, $listArr);
-		$test->setTestValue($this->getCurrentValue($validPool));
+		$validPool = $requiresValue ? new Expect() : new Expect($expect);
+		try {
+			$listArr = $this->buildClosureTest($validation, $validPool, $test, $description);
+			$validPool->setTestFeed($test, $listArr);
+		} catch (Throwable $e) {
+			if (!$requiresValue || $e instanceof BlunderSilentException) {
+				throw $e;
+			}
+			if ($this->failFast) {
+				$this->recordThrowable($e, $message);
+				throw $e;
+			}
+			$test->setThrowable(new ExceptionItem($e));
+			$trace = ['file' => $e->getFile(), 'line' => $e->getLine()];
+		}
+		if ($requiresValue && !$validPool->hasValueBeenSet() && $test->getThrowable() === null) {
+			$test->setThrowable(new ExceptionItem(new BlunderSoftException(
+				'Use against() to set the value in check() before chaining validation methods.'
+			)));
+		}
+		$test->setTestValue($validPool->getInitValue() ?? ($requiresValue ? $validPool->getValue() : $expect));
 		return $this->setTest($test, $trace);
 	}
 
@@ -443,37 +438,29 @@ final class TestCase
 	 */
 	public function setTest(TestUnit $test, ?array $trace = null): TestUnit
 	{
+		// Most results belong to the same case. Switch only when a withMock() clone took over.
+		if ($this->dispatch !== null && $this->dispatch->current !== $this) {
+			$this->trackActiveCase();
+		}
 		if (!$test->isValid()) {
-			if ($trace === null || $trace === []) {
-				$trace = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 3)[2];
+			if ($test->getCodeLine()['file'] === '') {
+				$stack = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 3);
+				$test->setCodeLine($trace === null || $trace === [] ? ($stack[2] ?? $stack[0]) : $trace);
 			}
-
-			$test->setCodeLine($trace);
-			$this->count++;
+			if ($test->hasError()) {
+				$this->incrementError();
+			} else {
+				$this->count++;
+			}
+			$this->throwable = $test->getThrowable() ?? $this->throwable;
 		}
 		$this->test[] = $test;
 		$this->error = null;
-		if ($this->assert == true) {
+		if ($this->assert) {
+			$this->assert = false;
 			$test->assert(null);
 		}
 		return $test;
-	}
-
-	/**
-	 * Get the current value
-	 *
-	 * Note: In some rare cases the validation value might change along the rode
-	 * tell the test to use the new value
-	 *
-	 * @param Expect $validPool
-	 * @return mixed
-	 */
-	private function getCurrentValue(Expect $validPool): mixed
-	{
-		// In some rare cases, the validation value might change along the rode
-		// tell the test to use the new value
-		$initValue = $validPool->getInitValue();
-		return ($initValue !== null) ? $initValue : $this->getValue();
 	}
 
 	/**
@@ -488,18 +475,26 @@ final class TestCase
 	public function createTraceError(Throwable $exception, ?string $title = null, ?array $trace = null): self
 	{
 		$newInst = clone $this;
-		$message = Helpers::getExceptionMessage($exception, $exceptionItem);
-		$title = ($title !== null) ? $title : "PHP " . $exceptionItem->getSeverityTitle();
-		$newInst->expectAndValidate(
-			true,
-			fn() => false,
-			$title,
-			$message,
-			($trace !== null) ? $trace : $exception->getTrace()[0]
-		);
-
-		$newInst->throwable = $exceptionItem;
+		$newInst->recordThrowable($exception, $title, $trace);
 		return $newInst;
+	}
+
+	private function recordThrowable(Throwable $exception, ?string $title = null, ?array $trace = null): void
+	{
+		$isAssertion = $exception instanceof AssertionError;
+		$exceptionItem = new ExceptionItem($exception);
+		$title ??= $isAssertion ? 'Assertion failed' : 'PHP ' . $exceptionItem->getSeverityTitle();
+		$trace ??= ($exception instanceof BlunderErrorException ? $exception->getTracedLine() : []) ?: [
+			'file' => $exception->getFile(),
+			'line' => $exception->getLine(),
+		];
+		$test = new TestUnit($title);
+		$test->setThrowable($exceptionItem);
+		$test->setHardStop($isAssertion);
+		$this->throwable = $exceptionItem;
+		$this->hasAssertError = $this->hasAssertError || $isAssertion;
+		$this->assert = false;
+		$this->setTest($test, $trace);
 	}
 
 	/**
@@ -514,7 +509,8 @@ final class TestCase
 	public function deferValidation(Closure $validation): void
 	{
 		// This will add a cursor to the possible line and file where the error occurred
-		$trace = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 4)[3];
+		$stack = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 4);
+		$trace = $stack[3] ?? $stack[0];
 		$this->deferredValidation[] = [
 			"trace" => $trace,
 			"call" => $validation
@@ -535,7 +531,7 @@ final class TestCase
 		$this->value = $expect;
 		$test = new TestUnit($message);
 		$test->setTestValue($this->value);
-		foreach ($validation as $method => $args) {
+		foreach (is_array($validation) ? $validation : [] as $method => $args) {
 			if (!($args instanceof Closure) && !is_array($args)) {
 				$args = [$args];
 			}
@@ -559,7 +555,7 @@ final class TestCase
 	 */
 	public function defer(Closure $defer): self
 	{
-		$defer = $defer->bindTo($this);
+		$defer = Helpers::bindCallback($defer, $this);
 		$this->deferredValidation[] = [
 			"trace" => null,
 			"call" => $defer
@@ -589,14 +585,16 @@ final class TestCase
 	}
 
 	/**
-	 * @param class-string<T> $class
+	 * @template TMock of object
+	 * @param class-string<TMock> $class
 	 * @param array $args
-	 * @return self<T>
+	 * @return self<TMock>
 	 */
 	public function withMock(string $class, array $args = []): self
 	{
 		$inst = clone $this;
-		$inst->mocker = new MockBuilder($class, $args);
+		$inst->setMocker($class, $args);
+		$inst->trackActiveCase();
 		return $inst;
 	}
 
@@ -613,15 +611,17 @@ final class TestCase
 		if (!($this->mocker instanceof MockBuilder)) {
 			throw new BadMethodCallException("The mocker is not set yet!");
 		}
-		if ($validate instanceof Closure) {
-			$pool = $this->prepareValidation($this->mocker, $validate);
-		}
-		/** @psalm-suppress MixedReturnStatement */
-		$class = $this->mocker->execute();
-		if ($this->mocker->hasFinal() && isset($pool)) {
-			$finalMethods = $pool->getSelected($this->mocker->getFinalMethods());
-			if ($finalMethods !== []) {
-				$this->addWarning("Warning: Final methods cannot be mocked or have their behavior modified: " . implode(", ", $finalMethods));
+		$mocker = $this->mocker;
+		$mocker->assertCanBuild();
+		$pool = $validate === null ? null : $this->prepareValidation($mocker, $validate);
+		$class = $mocker->execute();
+		if ($pool !== null) {
+			$this->deferValidation(fn() => $this->runValidation($mocker, $pool));
+			if ($mocker->hasFinal()) {
+				$finalMethods = $pool->getSelected($mocker->getFinalMethods());
+				if ($finalMethods !== []) {
+					$this->addWarning("Warning: Final methods cannot be mocked or have their behavior modified: " . implode(", ", $finalMethods));
+				}
 			}
 		}
 		return $class;
@@ -634,18 +634,34 @@ final class TestCase
 	 * A validation closure can also be provided to define mock expectations. These
 	 * validations are deferred and will be executed later via runDeferredValidations().
 	 *
-	 * @param class-string<T> $class
-	 * @param (Closure(MethodRegistry): void)|null $callback
+	 * @template TMock of object
+	 * @param class-string<TMock> $class
+	 * @param (Closure(MethodRegistry): void)|null $validate
 	 * @param array $args
-	 * @return T
+	 * @return TMock
+	 * @psalm-this-out self<TMock>
 	 * @throws Exception
 	 */
 	public function mock(string $class, ?Closure $validate = null, array $args = []): mixed
 	{
-		$this->mocker = new MockBuilder($class, $args);
+		$this->setMocker($class, $args);
 		return $this->buildMock($validate);
 	}
 
+	/**
+	 * @template TMock of object
+	 * @param class-string<TMock> $class
+	 * @psalm-this-out self<TMock>
+	 */
+	private function setMocker(string $class, array $args): void
+	{
+		$mocker = new MockBuilder($class, $args);
+		// This assignment replaces the only field that carries the mock type.
+		/** @var self<TMock> $this */
+		$this->mocker = $mocker;
+	}
+
+	/** @return MockBuilder<T> */
 	public function getMocker(): MockBuilder
 	{
 		if (!($this->mocker instanceof MockBuilder)) {
@@ -655,11 +671,10 @@ final class TestCase
 	}
 
 	/**
-	 * Prepares validation for a mock object by binding validation rules and deferring their execution
+	 * Prepares validation rules for a mock object.
 	 *
 	 * This method takes a mocker instance and a validation closure, binds the validation
-	 * to the method pool, and schedules the validation to run later via deferValidation.
-	 * This allows for mock expectations to be defined and validated after the test execution.
+	 * to the method pool for validation after test execution.
 	 *
 	 * @param MockBuilder $mocker The mocker instance containing the mock object
 	 * @param Closure $validate The closure containing validation rules
@@ -669,12 +684,8 @@ final class TestCase
 	private function prepareValidation(MockBuilder $mocker, Closure $validate): MethodRegistry
 	{
 		$pool = new MethodRegistry($mocker);
-		$fn = $validate->bindTo($pool);
-		if ($fn === null) {
-			throw new ErrorException("A callable Closure could not be bound to the method pool!");
-		}
+		$fn = Helpers::bindCallback($validate, $pool);
 		$fn($pool);
-		$this->deferValidation(fn() => $this->runValidation($mocker, $pool));
 		return $pool;
 	}
 
@@ -687,7 +698,7 @@ final class TestCase
 	 *
 	 * @param MockBuilder $mocker The mocker instance containing the mocked class
 	 * @param MethodRegistry $pool The pool containing method expectations
-	 * @return array An array of validation errors indexed by method name
+	 * @return array<string, list<TestItem>> Validation results indexed by method name
 	 * @throws ErrorException
 	 * @throws Exception
 	 */
@@ -715,7 +726,7 @@ final class TestCase
 	 *
 	 * @param object $row The method calls data to validate
 	 * @param MethodRegistry $pool The pool containing validation expectations
-	 * @return array Array of validation results containing property comparisons
+	 * @return list<TestItem> Validation results containing property comparisons
 	 * @throws ErrorException
 	 */
 	private function validateRow(object $row, MethodRegistry $pool): array
@@ -734,8 +745,7 @@ final class TestCase
 			if (!property_exists($row, $property)) {
 				throw new ErrorException(
 					"The mock method meta data property name '$property' is undefined in mock object. " .
-					"To resolve this either use MockController::buildMethodData() to add the property dynamically " .
-					"or define a default value through Mocker::addMockMetadata()"
+					"Register the property with MockController::registerMethod()."
 				);
 			}
 			$currentValue = $row->{$property};
@@ -778,17 +788,38 @@ final class TestCase
 	{
 		$validPool = new Expect($currentValue);
 		foreach ($value as $method => $args) {
-			if (is_int($method)) {
-				foreach ($args as $methodB => $argsB) {
-					if (is_array($argsB) && count($argsB) >= 2) {
-						$validPool
-							->mapErrorToKey((string)$argsB[0])
-							->mapErrorValidationName((string)$argsB[1])
-							->{$methodB}(...$argsB);
-					}
+			$rules = is_int($method) ? $args : [$method => $args];
+			if (!is_array($rules)) {
+				throw new ErrorException('Mock validation rules must be supplied as an array.');
+			}
+			foreach ($rules as $rule => $arguments) {
+				if (!is_string($rule) || !is_array($arguments)) {
+					throw new ErrorException('A mock validation rule requires a method name and argument array.');
 				}
-			} else {
-				$validPool->{$method}(...$args);
+				if ($rule !== 'validateInData') {
+					$validPool->against($currentValue)->validateWith($rule, $arguments);
+					continue;
+				}
+
+				// The two keys identify a recorded call argument or a reflected parameter field.
+				$path = $arguments[0] ?? null;
+				$validation = $arguments[1] ?? null;
+				$expected = $arguments[2] ?? null;
+				if (!is_string($path) || !is_string($validation) || !is_array($expected)) {
+					throw new ErrorException('A nested mock validation requires an index and field, a method name, and an argument array.');
+				}
+				$parts = explode('.', $path, 2);
+				if (!isset($parts[1])) {
+					throw new ErrorException("A nested mock validation requires an index and field in '$path'.");
+				}
+				[$index, $field] = $parts;
+				$validPool->mapErrorToKey($path)->mapErrorValidationName($validation);
+				$record = is_array($currentValue) ? ($currentValue[$index] ?? null) : null;
+				if (!is_array($record) || !array_key_exists($field, $record)) {
+					$validPool->against(false)->isTrue();
+				} else {
+					$validPool->against($record[$field])->validateWith($validation, $expected);
+				}
 			}
 		}
 
@@ -840,49 +871,40 @@ final class TestCase
 	 * and converts them into individual TestUnit instances. If a validation fails,
 	 * it increases the internal failure count and stores the test details for later reporting.
 	 *
-	 * @return array A list of TestUnit results from the deferred validations.
+	 * @return list<TestUnit> Results from the deferred validations.
 	 * @throws ErrorException If any validation logic throws an error during execution.
 	 * @throws Throwable
 	 */
 	public function runDeferredValidations(): array
 	{
-		try {
-			foreach ($this->deferredValidation as $row) {
-
-				if (!isset($row['call']) || !is_callable($row['call'])) {
-					throw new ErrorException("The validation call is not callable!");
-				}
-
-				/** @var callable $row ['call'] */
+		$validations = $this->deferredValidation;
+		$this->deferredValidation = [];
+		foreach ($validations as $row) {
+			try {
 				$error = $row['call']();
 				if ($row['trace'] === null) {
 					continue;
 				}
-				$hasValidated = [];
+				if (!is_array($error)) {
+					throw new ErrorException("A deferred validation must return an array of results.");
+				}
 				/** @var string $method */
 				foreach ($error as $method => $arr) {
 					$test = new TestUnit("Mock method \"$method\" failed");
-					if (isset($row['trace']) && is_array($row['trace'])) {
-						$test->setCodeLine($row['trace']);
-					}
 					foreach ($arr as $data) {
 						// We do not want to validate the return here automatically
 						/** @var TestItem $data */
 						if (!in_array($data->getValidation(), self::EXCLUDE_VALIDATE)) {
 							$test->setTestItem($data);
-							if (!isset($hasValidated[$method]) && !$data->isValid()) {
-								$hasValidated[$method] = true;
-								$this->count++;
-							}
 						}
 					}
-					$this->test[] = $test;
+					$this->setTest($test, $row['trace']);
 				}
-			}
-
-		} catch (Throwable $e) {
-			if (!($e instanceof BlunderSilentException)) {
-				if ($this->failFast) {
+			} catch (BlunderSilentException) {
+				// The assertion has already added its result to the case.
+			} catch (Throwable $e) {
+				$this->recordThrowable($e);
+				if ($this->failFast && !($e instanceof AssertionError)) {
 					throw $e;
 				}
 			}
@@ -890,9 +912,20 @@ final class TestCase
 		return $this->test;
 	}
 
+	/**
+	 * Read results without running any pending work.
+	 *
+	 * @internal
+	 * @return list<TestUnit>
+	 */
+	public function getResults(): array
+	{
+		return $this->test;
+	}
+
 
 	/**
-	 * Get failed test counts
+	 * Get passed test counts
 	 *
 	 * @return int
 	 */
@@ -908,7 +941,7 @@ final class TestCase
 	 */
 	public function getCount(): int
 	{
-		return $this->getTotal() - $this->getFailedCount();
+		return $this->getTotal() - $this->getFailedCount() - $this->getErrors();
 	}
 
 	/**
@@ -928,17 +961,7 @@ final class TestCase
 	 */
 	public function hasFailed(): bool
 	{
-		return $this->getFailedCount() > 0;
-	}
-
-	/**
-	 * Get original value
-	 *
-	 * @return mixed
-	 */
-	private function getValue(): mixed
-	{
-		return $this->value;
+		return $this->getFailedCount() > 0 || $this->getHasError();
 	}
 
 	/**
@@ -964,7 +987,7 @@ final class TestCase
 	/**
 	 * Get a test array object
 	 *
-	 * @return array
+	 * @return list<TestUnit>
 	 */
 	public function getTest(): array
 	{
@@ -982,33 +1005,24 @@ final class TestCase
 	 */
 	protected function buildClosureTest(Closure $validation, Expect $validPool, TestUnit $test, ?string $message = null): array
 	{
-		//$bool = false;
-		$validation = $validation->bindTo($validPool);
-		$error = [];
-		if ($validation !== null) {
-			try {
-				$bool = $validation($this->value, $validPool);
-			} catch (AssertionError $e) {
-				//$this->setAsAssert();
-				$test->setSoftStop(true);
-				$bool = false;
-				$message = $e->getMessage();
-			}
-
-			$error = $validPool->getError();
-			if ($bool === false && $message !== null) {
-				$error[] = [
-					$message => true
-				];
-			} elseif (is_bool($bool) && !$bool) {
-				$error['customError'] = false;
-			}
+		$validation = Helpers::bindCallback($validation, $validPool);
+		try {
+			$bool = $validation($this->value, $validPool);
+		} catch (AssertionError $e) {
+			$test->setSoftStop(true);
+			$test->setThrowable(new ExceptionItem($e));
+			$test->setCodeLine(['file' => $e->getFile(), 'line' => $e->getLine()]);
+			$bool = false;
 		}
 
 		if ($this->getMessage() === null) {
 			throw new RuntimeException("You need to specify a \"message\" in first parameter of ->group(string|TestConfig \$message, ...).");
 		}
 
+		$error = $validPool->getError();
+		if ($bool === false && $test->getThrowable() === null) {
+			$error[] = $message === null ? false : [$message => true];
+		}
 		return $error;
 	}
 
@@ -1023,10 +1037,7 @@ final class TestCase
 	protected function buildArrayTest(string $method, array|Closure $args): bool
 	{
 		if ($args instanceof Closure) {
-			$args = $args->bindTo($this->valid($this->value));
-			if ($args === null) {
-				throw new ErrorException("The argument is not returning a callable Closure!");
-			}
+			$args = Helpers::bindCallback($args, $this->valid($this->value));
 			$bool = $args($this->value);
 			if (!is_bool($bool)) {
 				throw new RuntimeException("A callable validation must return a boolean!");

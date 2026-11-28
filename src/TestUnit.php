@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 namespace MaplePHP\Unitary;
 
+use AssertionError;
 use ErrorException;
 use MaplePHP\Blunder\ExceptionItem;
 use MaplePHP\Blunder\Exceptions\BlunderSilentException;
@@ -54,8 +55,10 @@ final class TestUnit
      */
     public function setThrowable(ExceptionItem $throwable): void
     {
-        $this->type = UnitStatusType::Error;
+        $this->type = $throwable->getException() instanceof AssertionError
+            ? UnitStatusType::Failure : UnitStatusType::Error;
         $this->throwable = $throwable;
+        $this->setValid(false);
     }
 
     /**
@@ -124,7 +127,9 @@ final class TestUnit
     {
         $this->setHardStop(true);
         $this->describe($message);
-        assert($this->isValid(), new BlunderSilentException("Silence is gold..."));
+        if (!$this->isValid()) {
+            throw new BlunderSilentException("Silence is gold...");
+        }
         return $this;
     }
 

@@ -7,11 +7,13 @@ use MaplePHP\Blunder\ExceptionItem;
 use MaplePHP\Blunder\Exceptions\BlunderErrorException;
 use MaplePHP\Blunder\Handlers\CliHandler;
 use Psr\Http\Message\StreamInterface;
+use MaplePHP\Http\Stream;
 use MaplePHP\Unitary\Interfaces\BodyInterface;
 use MaplePHP\Unitary\Support\Helpers;
 use MaplePHP\Unitary\TestCase;
 use MaplePHP\Unitary\TestItem;
 use MaplePHP\Unitary\TestUnit;
+use ReflectionProperty;
 use RuntimeException;
 
 class AbstractRenderHandler implements BodyInterface
@@ -22,14 +24,21 @@ class AbstractRenderHandler implements BodyInterface
     protected bool $show = false;
     protected bool $verbose = false;
     protected bool $alwaysShowFiles = false;
-    protected array $tests;
+    protected array $tests = [];
     protected string $outputBuffer = "";
 
     protected StreamInterface $body;
 
+    public function __construct(?StreamInterface $body = null)
+    {
+        $this->case = new TestCase();
+        $this->body = $body ?? new Stream(Stream::TEMP);
+    }
+
     /**
      * {@inheritDoc}
      */
+    #[\Override]
     public function setVerbose(bool $verbose): void
     {
         $this->verbose = $verbose;
@@ -38,6 +47,7 @@ class AbstractRenderHandler implements BodyInterface
     /**
      * {@inheritDoc}
      */
+    #[\Override]
     public function setAlwaysShowFiles(bool $alwaysShowFiles): void
     {
         $this->alwaysShowFiles = $alwaysShowFiles;
@@ -46,6 +56,7 @@ class AbstractRenderHandler implements BodyInterface
     /**
      * {@inheritDoc}
      */
+    #[\Override]
     public function setCase(TestCase $testCase): void
     {
         $this->case = $testCase;
@@ -54,6 +65,7 @@ class AbstractRenderHandler implements BodyInterface
     /**
      * {@inheritDoc}
      */
+    #[\Override]
     public function setSuitName(string $title): void
     {
         $this->suitName = $title;
@@ -62,6 +74,7 @@ class AbstractRenderHandler implements BodyInterface
     /**
      * {@inheritDoc}
      */
+    #[\Override]
     public function setChecksum(string $checksum): void
     {
         $this->checksum = $checksum;
@@ -70,6 +83,7 @@ class AbstractRenderHandler implements BodyInterface
     /**
      * {@inheritDoc}
      */
+    #[\Override]
     public function setTests(array $tests): void
     {
         $this->tests = $tests;
@@ -78,6 +92,7 @@ class AbstractRenderHandler implements BodyInterface
     /**
      * {@inheritDoc}
      */
+    #[\Override]
     public function setShow(bool $show): void
     {
         $this->show = $show;
@@ -86,16 +101,17 @@ class AbstractRenderHandler implements BodyInterface
     /**
      * {@inheritDoc}
      */
+    #[\Override]
     public function outputBuffer(string $addToOutput = ''): string
     {
-        $out = (ob_get_level() > 0) ? ob_get_clean() : '';
-        $this->outputBuffer = $out . $addToOutput;
+        $this->outputBuffer = $addToOutput;
         return $this->outputBuffer;
     }
 
     /**
      * {@inheritDoc}
      */
+    #[\Override]
     public function buildBody(): void
     {
         throw new RuntimeException('Your handler is missing the execution method.');
@@ -104,6 +120,7 @@ class AbstractRenderHandler implements BodyInterface
     /**
      * {@inheritDoc}
      */
+    #[\Override]
     public function buildNotes(): void
     {
 
@@ -113,8 +130,13 @@ class AbstractRenderHandler implements BodyInterface
     /**
      * {@inheritDoc}
      */
+    #[\Override]
     public function getBody(): StreamInterface
     {
+        // Older renderers can define a constructor without calling the parent constructor.
+        if (!(new ReflectionProperty(self::class, 'body'))->isInitialized($this)) {
+            $this->body = new Stream(Stream::TEMP);
+        }
         return $this->body;
     }
 
@@ -136,7 +158,7 @@ class AbstractRenderHandler implements BodyInterface
      */
     public function isAssert(?TestUnit $test = null): bool
     {
-        return $test?->isHardStop() || $this->case->isAssert();
+        return $test === null ? $this->case->isAssert() : $test->isHardStop();
     }
 
     /**
@@ -147,7 +169,7 @@ class AbstractRenderHandler implements BodyInterface
      */
     public function getCaseName(TestUnit $test): string
     {
-        $msg = $test->getMessage();
+        $msg = $test->getMessage() ?? "";
         if($msg !== "") {
             return $msg;
         }
@@ -166,25 +188,22 @@ class AbstractRenderHandler implements BodyInterface
             return "";
         }
 
-        if($this->isAssert($test)) {
+        if ($test->hasError()) {
+            return "error";
+        }
+        if ($this->isAssert($test)) {
             return "Assertion failure";
         }
-        return ($test->hasError() || $this->case->getHasError()) ? "error" : "failure";
+        return "failure";
     }
 
     /**
-     * Get throwable from TestCase or TestUnit
+     * Get the throwable attached to this result
      * @param TestUnit $test
      * @return ExceptionItem|null
      */
     public function getThrowable(TestUnit $test): ?ExceptionItem
     {
-        if(!$this->case->getHasError() && !$test->hasError()) {
-            return null;
-        }
-        if($this->case->getThrowable() !== null) {
-            return $this->case->getThrowable();
-        }
         return $test->getThrowable();
     }
 
@@ -217,10 +236,8 @@ class AbstractRenderHandler implements BodyInterface
      */
     public function getAssertMessage(): string
     {
-        if($this->hasAssertError()) {
-            return $this->case->getThrowable()->getException()->getMessage();
-        }
-        return "";
+        $throwable = $this->case->getThrowable();
+        return $throwable !== null && $this->hasAssertError() ? $throwable->getException()->getMessage() : "";
     }
 
     /**

@@ -9,7 +9,9 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Message\StreamInterface;
 use MaplePHP\Prompts\Command;
+use MaplePHP\Unitary\Console\ConsoleBindings;
 
+/** @api Default command binding for custom console middleware stacks. */
 class AddCommandMiddleware implements MiddlewareInterface
 {
     private ContainerInterface $container;
@@ -35,9 +37,10 @@ class AddCommandMiddleware implements MiddlewareInterface
      * @param RequestHandlerInterface $handler
      * @return ResponseInterface
      */
+    #[\Override]
     public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
     {
-        $this->container->set("command", new Command($this->stream));
+        ConsoleBindings::set($this->container, "command", new Command($this->stream));
         return $handler->handle($request);
     }
 }

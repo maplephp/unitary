@@ -12,6 +12,11 @@ declare(strict_types=1);
 
 namespace MaplePHP\Unitary\Mocker;
 
+use BadMethodCallException;
+use Closure;
+use InvalidArgumentException;
+use Throwable;
+
 /**
  * A controller class responsible for managing mock data for methods.
  * Provides methods to add, retrieve, and track mock data, including support for singleton access.
@@ -77,6 +82,83 @@ final class MockController extends MethodRegistry
         if (isset(self::$data[$mockIdentifier][$method])) {
             self::$data[$mockIdentifier][$method]->{$key} = $value;
         }
+    }
+
+    public static function resetData(string $mockIdentifier): void
+    {
+        self::$data[$mockIdentifier] = [];
+    }
+
+    /**
+     * Discard a mock class's configuration and call history once validation has finished.
+     */
+    public static function release(string $mockIdentifier): void
+    {
+        try {
+            unset(self::$data[$mockIdentifier]);
+        } finally {
+            self::forgetMethods($mockIdentifier);
+        }
+    }
+
+    public static function registerMethod(string $mockIdentifier, array $metadata): object
+    {
+        $name = $metadata['name'] ?? null;
+        if (!is_string($name)) {
+            throw new InvalidArgumentException('Mock method metadata requires a method name.');
+        }
+        $data = (object)$metadata;
+        $data->mocker = $mockIdentifier;
+        $data->called = 0;
+        $data->arguments = [];
+        $data->throw = null;
+        self::$data[$mockIdentifier][$name] = $data;
+        return $data;
+    }
+
+    public static function recordCall(string $mockIdentifier, string $method, array $args): object
+    {
+        $data = self::$data[$mockIdentifier][$method] ?? null;
+        if ($data === null) {
+            throw new BadMethodCallException(
+                "Mock data for {$mockIdentifier}::{$method}() is unavailable. The mock may have been released."
+            );
+        }
+        if (!is_array($data->arguments)) {
+            throw new BadMethodCallException("Invalid call data for {$mockIdentifier}::{$method}().");
+        }
+        // Keep the values at the call boundary while the original method or wrapper uses references.
+        $arguments = [];
+        foreach ($args as $key => $value) {
+            $arguments[$key] = $value;
+        }
+        $data->arguments[] = $arguments;
+        $data->called = (int)$data->called + 1;
+        $throwable = $data->throwable ?? null;
+        if ($throwable instanceof Throwable && (!(bool)($data->throwOnce ?? false) || $data->called === 1)) {
+            throw $throwable;
+        }
+        return $data;
+    }
+
+    public static function &resolveReturn(object $data, ?object $receiver, string $mockClass): mixed
+    {
+        if (is_array($data->return)) {
+            // Once the sequence is exhausted, the first value remains the fallback.
+            $index = (int)$data->called - 1;
+            $index = array_key_exists($index, $data->return) ? $index : 0;
+            // Return the stored slot so caller writes through the reference.
+            $references = [&$data->return[$index]];
+            $result =& $references[0];
+            return $result;
+        }
+
+        $resolveDefault = $data->defaultReturn ?? null;
+        if (!$resolveDefault instanceof Closure && !is_callable($resolveDefault)) {
+            throw new BadMethodCallException("No default return value resolver is available for {$mockClass}.");
+        }
+        $default = $resolveDefault($receiver, $mockClass);
+        return $default;
     }
 
     /**

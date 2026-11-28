@@ -12,102 +12,63 @@ declare(strict_types=1);
 
 namespace MaplePHP\Unitary\Mocker;
 
+use BadMethodCallException;
 use Closure;
-use Exception;
+use InvalidArgumentException;
 use MaplePHP\Unitary\Support\TestUtils\DataTypeMock;
-use Reflection;
 use ReflectionClass;
+use ReflectionFunction;
 use ReflectionIntersectionType;
 use ReflectionMethod;
 use ReflectionNamedType;
+use ReflectionParameter;
+use ReflectionType;
 use ReflectionUnionType;
-use RuntimeException;
 use Throwable;
+use UnitEnum;
 
+/** @template-covariant T of object */
 final class MockBuilder
 {
-    protected ReflectionClass $reflection;
-    protected string $className;
-    /** @var class-string|null */
-    protected string $mockClassName;
-    protected string $copyClassName;
+    /** @var ReflectionClass<T> */
+    private ReflectionClass $reflection;
+    /** @var class-string<T> */
+    private string $className;
+    private string $mockClassName;
     /** @var array<array-key, mixed> */
-    protected array $constructorArgs = [];
-    protected array $methods;
-    protected array $methodList = [];
-    protected array $isFinal = [];
+    private array $constructorArgs;
+    /** @var list<string> */
+    private array $finalMethods = [];
     private DataTypeMock $dataTypeMock;
 
-    /**
-     * @param string $className
-     * @param array $args
-     */
+    /** @param class-string<T> $className */
     public function __construct(string $className, array $args = [])
     {
         $this->className = $className;
-        /** @var class-string $className */
         $this->reflection = new ReflectionClass($className);
-        $this->dataTypeMock = new DataTypeMock();
-        $this->methods = $this->reflection->getMethods();
         $this->constructorArgs = $args;
-        $shortClassName = explode("\\", $className);
-        $shortClassName = end($shortClassName);
-        /**
-         * @var class-string $shortClassName
-         * @psalm-suppress PropertyTypeCoercion
-         */
-        $this->mockClassName = "Unitary_" . uniqid() . "_Mock_" . $shortClassName;
-        $this->copyClassName = "Unitary_Mock_" . $shortClassName;
-    }
-
-    protected function getMockClass(?MockedMethod $methodItem, callable $call, mixed $fallback = null): mixed
-    {
-        return ($methodItem instanceof MockedMethod) ? $call($methodItem) : $fallback;
+        $this->dataTypeMock = new DataTypeMock();
+        $this->mockClassName = "Unitary_" . uniqid() . "_Mock_" . $this->reflection->getShortName();
     }
 
     /**
-     * Adds metadata to the mock method, including the mock class name, return value.
-     * This is possible custom-added data that "has to" validate against the MockedMethod instance
+     * Get the original declaration for validation of mock methods.
      *
-     * @param array $data The base data array to add metadata to
-     * @param string $mockClassName The name of the mock class
-     * @param mixed $returnValue
-     * @param mixed $methodItem
-     * @return array The data array with added metadata
-     */
-    protected function addMockMetadata(array $data, string $mockClassName, mixed $returnValue, ?MockedMethod $methodItem): array
-    {
-        $data['mocker'] = $mockClassName;
-        $data['return'] = ($methodItem instanceof MockedMethod && $methodItem->hasReturn()) ? $methodItem->return : eval($returnValue);
-        $data['keepOriginal'] = ($methodItem instanceof MockedMethod && $methodItem->keepOriginal) ? $methodItem->keepOriginal : false;
-        $data['throwOnce'] = ($methodItem instanceof MockedMethod && $methodItem->throwOnce) ? $methodItem->throwOnce : false;
-        return $data;
-    }
-
-    /**
-     * Get reflection of the expected class
-     * @return ReflectionClass
+     * @return ReflectionClass<T>
      */
     public function getReflectionClass(): ReflectionClass
     {
         return $this->reflection;
     }
 
-    /**
-     * Gets the fully qualified name of the class being mocked.
-     *
-     * @return string The class name that was provided during instantiation
-     */
+    /** @return class-string<T> */
     public function getClassName(): string
     {
         return $this->className;
     }
 
-
     /**
-     * Returns the constructor arguments provided during instantiation.
-     *
-     * @return array The array of constructor arguments used to create the mock instance
+     * Get the supplied constructor arguments, including arguments to wrapped instances.
      */
     public function getClassArgs(): array
     {
@@ -115,48 +76,30 @@ final class MockBuilder
     }
 
     /**
-     * Gets the mock class name generated during mock creation.
-     * This method should only be called after execute() has been invoked.
-     *
-     * @return string The generated mock class name
+     * Get the generated class name used to register expectations and call data.
      */
     public function getMockedClassName(): string
     {
-        return (string)$this->mockClassName;
+        return $this->mockClassName;
     }
 
-    /**
-     * Return all final methods
-     *
-     * @return array
-     */
+    /** @return list<string> */
     public function getFinalMethods(): array
     {
-        return $this->isFinal;
+        return $this->finalMethods;
     }
 
-    /**
-     * Gets the list of methods that are mocked.
-     *
-     * @return bool
-     */
     public function hasFinal(): bool
     {
-        return $this->isFinal !== [];
+        return $this->finalMethods !== [];
     }
 
     /**
-     * Sets a custom mock value for a specific data type. The mock value can be bound to a specific method
-     * or used as a global default for the data type.
-     *
-     * @param string $dataType The data type to mock (e.g., 'int', 'string', 'bool')
-     * @param mixed $value The value to use when mocking this data type
-     * @param string|null $bindToMethod Optional method name to bind this mock value to
-     * @return self Returns the current instance for method chaining
+     * Sets a custom default for a return type, optionally limited to one method.
      */
     public function mockDataType(string $dataType, mixed $value, ?string $bindToMethod = null): self
     {
-        if ($bindToMethod) {
+        if ($bindToMethod !== null && $bindToMethod !== '' && $bindToMethod !== '0') {
             $this->dataTypeMock = $this->dataTypeMock->withCustomBoundDefault($bindToMethod, $dataType, $value);
         } else {
             $this->dataTypeMock = $this->dataTypeMock->withCustomDefault($dataType, $value);
@@ -165,345 +108,449 @@ final class MockBuilder
     }
 
     /**
-     * Executes the creation of a dynamic mock class and returns an instance of the mock.
+     * Generate the mock class and create its single configured instance.
      *
-     * @return mixed An instance of the dynamically created mock class.
-     * @throws Exception
+     * @return T
      */
-    public function execute(): mixed
+    public function execute(): object
     {
-        $className = $this->reflection->getName();
-        $overrides = $this->generateMockMethodOverrides((string)$this->mockClassName);
-        $unknownMethod = $this->errorHandleUnknownMethod($className, !$this->reflection->isInterface());
-        $extends = $this->reflection->isInterface() ? "implements $className" : "extends $className";
+        $this->assertCanBuild();
+        $class = $this->reflection->getName();
+        $marker = '\\' . GeneratedMock::class;
+        $inheritance = match (true) {
+            $class === GeneratedMock::class => "implements {$marker}",
+            $this->reflection->isInterface() => "implements \\{$class}, {$marker}",
+            default => "extends \\{$class} implements {$marker}",
+        };
+        $readonly = method_exists($this->reflection, 'isReadOnly') && $this->reflection->isReadOnly()
+            ? "readonly "
+            : "";
+        $overrides = $this->generateOverrides();
 
-        $code = "
-            class $this->mockClassName $extends {
-                {$overrides}
-                {$unknownMethod}
-                public static function __set_state(array \$an_array): self
-                {
-                    \$obj = new self(..." . var_export($this->constructorArgs, true) . ");
-                    return \$obj;
-                }
+        // Generated code names methods and their signatures. The registry supplies runtime values.
+        eval("{$readonly}class {$this->mockClassName} {$inheritance} { {$overrides} }");
+        return $this->createInstance($this->mockClassName);
+    }
+
+    /** @return T */
+    private function createInstance(string $mockClass): object
+    {
+        if (!is_a($mockClass, GeneratedMock::class, true)) {
+            throw new BadMethodCallException("{$mockClass} is not a generated mock class.");
+        }
+        $instance = $this->instantiateMock($mockClass);
+        $original = $this->className;
+        if (!$instance instanceof $original) {
+            throw new BadMethodCallException("The generated mock class {$mockClass} must implement or extend {$original}.");
+        }
+        return $instance;
+    }
+
+    /** @param class-string<GeneratedMock> $mockClass */
+    private function instantiateMock(string $mockClass): object
+    {
+        $constructor = $this->reflection->getConstructor();
+        if ($constructor && !$constructor->isFinal() && $this->constructorArgs === []
+            && $constructor->getNumberOfRequiredParameters() > 0
+        ) {
+            $name = $constructor->getName();
+            $configuration = MethodRegistry::getMethod($this->mockClassName, $name);
+            if (!$configuration?->keepOriginal && !$configuration?->getWrap()) {
+                // Keep a compatible constructor signature while allowing an uninitialized double.
+                MockController::recordCall($this->mockClassName, $name, []);
+                return (new ReflectionClass($mockClass))->newInstanceWithoutConstructor();
             }
-        ";
-
-        eval($code);
-
-        /**
-         * @psalm-suppress MixedMethodCall
-         * @psalm-suppress InvalidStringClass
-         */
-        return new $this->mockClassName(...$this->constructorArgs);
+        }
+        return new $mockClass(...$this->constructorArgs);
     }
 
     /**
-     * Handles the situation where an unknown method is called on the mock class.
-     * If the base class defines a __call method, it will delegate to it.
-     * Otherwise, it throws a BadMethodCallException.
-     *
-     * @param string $className The name of the class for which the mock is created.
-     * @return string The generated PHP code for handling unknown method calls.
+     * Check constraints before configuration callbacks or class generation.
      */
-    private function errorHandleUnknownMethod(string $className, bool $checkOriginal = true): string
+    public function assertCanBuild(): void
     {
-        if (!in_array('__call', $this->methodList)) {
-
-            $checkOriginalCall = $checkOriginal ? "
-                if (method_exists(get_parent_class(\$this), '__call')) {
-                        return parent::__call(\$name, \$arguments);
-                    }
-                " : "";
-
-            return "
-                public function __call(string \$name, array \$arguments) {
-                    {$checkOriginalCall}
-                    throw new \\BadMethodCallException(\"Method '\$name' does not exist in class '$className'.\");
-                }
-            ";
+        if (class_exists($this->mockClassName, false)) {
+            throw new BadMethodCallException("The mock for {$this->className} has already been built.");
         }
-        return "";
+
+        $class = $this->reflection->getName();
+        if ($this->reflection->isFinal() || $this->reflection->isTrait() || $this->reflection->isAnonymous()
+            || $this->hasRestrictedInterface()
+        ) {
+            throw new InvalidArgumentException("Cannot create a mock for {$class}.");
+        }
+
+        foreach ($this->reflection->getProperties() as $property) {
+            if (method_exists($property, 'isAbstract') && $property->isAbstract()) {
+                throw new InvalidArgumentException("Cannot mock {$class} with abstract property " . '$' . $property->getName() . ".");
+            }
+        }
+
+        $constructor = $this->reflection->getConstructor();
+        if ($constructor && !$constructor->isPublic() && ($constructor->isPrivate() || $constructor->isFinal())) {
+            throw new InvalidArgumentException("Cannot mock {$class} with an inaccessible constructor.");
+        }
     }
 
-    /**
-     * @param array $types
-     * @param mixed $method
-     * @param MockedMethod|null $methodItem
-     * @return string
-     */
-    protected function getReturnValue(array $types, mixed $method, ?MockedMethod $methodItem = null): string
+    private function hasRestrictedInterface(): bool
     {
-        // Will overwrite the auto generated value
-        if ($methodItem && $methodItem->hasReturn()) {
-            return "  
-            \$returnData = " . var_export($methodItem->return, true) . ";
-            return \$returnData[\$data->called-1] ?? \$returnData[0];
-            ";
+        if (!$this->reflection->isInterface()) {
+            return false;
         }
-        if ($types) {
-            return (string)$this->getMockValueForType((string)$types[0], $method);
+
+        $interfaces = [$this->reflection->getName(), ...$this->reflection->getInterfaceNames()];
+        if (array_intersect($interfaces, [\Throwable::class, \UnitEnum::class, \DateTimeInterface::class])) {
+            return true;
         }
-        return "return 'MockedValue';";
+
+        // PHP requires classes implementing Traversable to implement one of its two iteration APIs.
+        return in_array(\Traversable::class, $interfaces, true)
+            && !array_intersect($interfaces, [\Iterator::class, \IteratorAggregate::class]);
     }
 
-    /**
-     * Builds and returns PHP code that overrides all public methods in the class being mocked.
-     * Each overridden method returns a predefined mock value or delegates to the original logic.
-     *
-     * @param string $mockClassName
-     * @return string PHP code defining the overridden methods.
-     * @throws Exception
-     */
-    protected function generateMockMethodOverrides(string $mockClassName): string
+    private function generateOverrides(): string
     {
         $overrides = '';
-        foreach ($this->methods as $method) {
-            if (!($method instanceof ReflectionMethod)) {
-                throw new Exception("Method is not a ReflectionMethod");
-            }
-
-            $methodName = $method->getName();
+        $this->finalMethods = [];
+        MockController::resetData($this->mockClassName);
+        foreach ($this->reflection->getMethods() as $method) {
+            $name = $method->getName();
+            $configuration = MethodRegistry::getMethod($this->mockClassName, $name);
+            $this->validateConfiguration($method, $configuration);
+            $canOverride = !$method->isFinal() && !$method->isPrivate();
             if ($method->isFinal()) {
-                $this->isFinal[] = $methodName;
+                $this->finalMethods[] = $name;
+            }
+            if (!$canOverride && $configuration === null) {
                 continue;
             }
-            $this->methodList[] = $methodName;
 
-            // The MethodItem contains all items that are validatable
-            $methodItem = MethodRegistry::getMethod($this->getMockedClassName(), $methodName);
-
-            $types = $this->getReturnType($method);
-            $returnValue = $this->getReturnValue($types, $method, $methodItem);
-            $paramList = $this->generateMethodSignature($method);
-
-            if ($method->isConstructor()) {
-                $types = [];
-                $returnValue = "";
-                if (count($this->constructorArgs) === 0) {
-                    $paramList = "";
-                }
+            $data = $this->getMethodInfoAsArray($method);
+            $data['return'] = $configuration?->return;
+            $data['keepOriginal'] = $configuration?->keepOriginal ?? false;
+            $data['throwOnce'] = $configuration?->throwOnce ?? false;
+            $data['throwable'] = $configuration?->getThrowable();
+            $data['wrapper'] = $configuration?->getWrap();
+            if ($canOverride && !$method->isConstructor() && !$method->isDestructor()
+                && !$data['keepOriginal'] && $data['return'] === null && $data['wrapper'] === null
+            ) {
+                $data['defaultReturn'] = $this->createDefaultReturn($method);
             }
-            $returnType = ($types) ? ': ' . implode('|', $types) : '';
-            $modifiersArr = Reflection::getModifierNames($method->getModifiers());
-            $modifiers = $this->handleModifiers($modifiersArr);
+            MockController::registerMethod($this->mockClassName, $data);
 
-            $arr = $this->getMethodInfoAsArray($method);
-            $arr = $this->addMockMetadata($arr, $mockClassName, $returnValue, $methodItem);
-
-            $info = json_encode($arr);
-            if ($info === false) {
-                throw new RuntimeException('JSON encoding failed: ' . json_last_error_msg(), json_last_error());
+            if ($canOverride) {
+                $overrides .= $this->generateOverride($method, $configuration, $data['parameters']);
             }
+        }
 
-            MockController::getInstance()->buildMethodData($info);
-            if ($methodItem) {
-                $returnValue = $this->generateWrapperReturn($methodItem->getWrap(), $methodName, $returnValue);
-            }
-
-            if ($methodItem && $methodItem->keepOriginal) {
-                $returnValue = "parent::$methodName(...func_get_args());";
-                if (!in_array('void', $types)) {
-                    $returnValue = "return $returnValue";
-                }
-            }
-
-            $exception = ($methodItem && $methodItem->getThrowable()) ? $this->handleThrownExceptions($methodItem->getThrowable()) : "";
-            $safeJson = base64_encode($info);
-            $overrides .= "
-                $modifiers function $methodName($paramList){$returnType}
+        if (!$this->reflection->hasMethod('__call')) {
+            $class = var_export($this->reflection->getName(), true);
+            $overrides .= '
+                public function __call(string $name, array $arguments)
                 {
-                    \$obj = \\MaplePHP\\Unitary\\Mocker\\MockController::getInstance()->buildMethodData('$safeJson', func_get_args(), true);
-                    \$data = \\MaplePHP\\Unitary\\Mocker\\MockController::getDataItem(\$obj->mocker, \$obj->name);
-                    
-                    if(\$data->throwOnce === false || \$data->called <= 1) {
-                        {$exception}
-                    }
-                    {$returnValue}
+                    throw new \BadMethodCallException("Method \'$name\' does not exist in class " . ' . $class . ');
                 }
-                ";
+            ';
         }
         return $overrides;
     }
 
-    /**
-     * Will handle modifier correctly
-     *
-     * @param array $modifiersArr
-     * @return string
-     */
-    protected function handleModifiers(array $modifiersArr): string
+    private function validateConfiguration(ReflectionMethod $method, ?MockedMethod $configuration): void
     {
-        $modifiersArr = array_filter($modifiersArr, fn ($val) => $val !==  "abstract");
-        return implode(" ", $modifiersArr);
+        if ($configuration === null) {
+            return;
+        }
+
+        $name = $method->getDeclaringClass()->getName() . '::' . $method->getName();
+        if (($method->isPrivate() || $method->isFinal())
+            && ($configuration->called !== null || $configuration->arguments !== [])
+        ) {
+            throw new BadMethodCallException("Cannot track calls to {$name}.");
+        }
+
+        if ($method->isPrivate() && ($configuration->hasReturn() || $configuration->getThrowable()
+            || $configuration->getWrap() || $configuration->keepOriginal)
+        ) {
+            throw new BadMethodCallException("Cannot change the behavior of private method {$name}.");
+        }
+
+        if ($configuration->keepOriginal && $method->isAbstract()) {
+            throw new BadMethodCallException("Cannot keep the original behavior of abstract method {$name}.");
+        }
+
+        if (!$method->isFinal() && $configuration->hasReturn()
+            && ($method->isConstructor() || $method->isDestructor() || in_array($this->getReturnType($method), ['void', 'never'], true))
+        ) {
+            throw new BadMethodCallException("Cannot configure a return value for {$name}.");
+        }
     }
 
-    /**
-     * Will mocked a handle the thrown exception
-     *
-     * @param Throwable $exception
-     * @return string
-     */
-    protected function handleThrownExceptions(Throwable $exception): string
+    /** @param list<array{name: string, default: mixed, ...}> $parameters */
+    private function generateOverride(ReflectionMethod $method, ?MockedMethod $configuration, array $parameters): string
     {
-        $class = get_class($exception);
-        $reflection = new ReflectionClass($exception);
-        $constructor = $reflection->getConstructor();
-        $args = [];
-        if ($constructor) {
-            foreach ($constructor->getParameters() as $param) {
-                $name = $param->getName();
-                $value = $exception->{$name} ?? null;
-                switch ($name) {
-                    case 'message':
-                        $value = $exception->getMessage();
-                        break;
-                    case 'code':
-                        $value = $exception->getCode();
-                        break;
-                    case 'previous':
-                        $value = null;
-                        break;
-                }
-                $args[] = var_export($value, true);
+        $name = $method->getName();
+        $type = $this->getReturnType($method);
+        $signature = $type === '' ? '' : ": {$type}";
+        $visibility = $method->isPublic() || $method->isConstructor() ? 'public' : 'protected';
+        $static = $method->isStatic() ? ' static' : '';
+        $reference = $method->returnsReference() ? '&' : '';
+        $keepOriginal = $configuration?->keepOriginal ?? false;
+        $wrapper = $configuration?->getWrap();
+        $isVoid = $method->isConstructor() || $method->isDestructor() || $type === 'void';
+        $return = $isVoid || $type === 'never' ? '' : 'return ';
+        $receiver = $method->isStatic() ? 'null' : '$this';
+
+        $args = '$__unitaryArgs';
+        $data = '$__unitaryData';
+        $result = '$__unitaryResult';
+        $parameterNames = array_column($parameters, 'name');
+        while (in_array(substr($args, 1), $parameterNames, true)
+            || in_array(substr($data, 1), $parameterNames, true)
+            || in_array(substr($result, 1), $parameterNames, true)
+        ) {
+            $args .= '_';
+            $data .= '_';
+            $result .= '_';
+        }
+
+        $parameterList = [];
+        $prepareArguments = "{$args} = func_get_args();";
+        $scope = $method->getDeclaringClass();
+        foreach ($method->getParameters() as $index => $parameter) {
+            $parameterList[] = $this->renderParameter($parameter, $scope, $parameters[$index]['default']);
+            $variable = '$' . $parameter->getName();
+            // func_get_args() drops named variadic arguments and gives us copies of references.
+            if ($parameter->isVariadic()) {
+                $prepareArguments .= "
+                    {$args} = \\array_merge(\\array_slice({$args}, 0, {$index}), {$variable});";
+            } elseif ($parameter->isPassedByReference()) {
+                $prepareArguments .= "
+                    if (\\array_key_exists({$index}, {$args})) {
+                        {$args}[{$index}] =& {$variable};
+                    }";
             }
         }
 
-        return "throw new \\$class(" . implode(', ', $args) . ");";
-    }
+        $controller = '\\' . MockController::class;
+        $mockClass = var_export($this->mockClassName, true);
+        $methodName = var_export($name, true);
+        $record = "{$controller}::recordCall({$mockClass}, {$methodName}, {$args});";
+        if ($method->isDestructor()) {
+            // PHP may run this destructor after the mock has been released.
+            $record = "if ({$controller}::getDataItem({$mockClass}, {$methodName}) === false) {
+                return;
+            } {$record}";
+        }
+        $behavior = '';
+        if ($keepOriginal) {
+            $behavior = "{$return}parent::{$name}(...{$args});";
+        } elseif ($wrapper !== null) {
+            $closure = "{$controller}::getDataItem({$mockClass}, {$methodName})->wrapper";
+            $invoke = "({$closure})(...{$args})";
+            // A by-value wrapper can still supply the value for a reference-returning double.
+            $behavior = $method->returnsReference() && !(new ReflectionFunction($wrapper))->returnsReference()
+                ? "{$result} = {$invoke}; return {$result};"
+                : "{$return}{$invoke};";
+        } elseif (!$isVoid && $type !== 'never') {
+            $record = "{$data} = {$record}";
+            $behavior = "return {$controller}::resolveReturn({$data}, {$receiver}, static::class);";
+        }
 
-    /**
-     * Will build the wrapper return
-     *
-     * @param Closure|null $wrapper
-     * @param string $methodName
-     * @param string $returnValue
-     * @return string
-     */
-    protected function generateWrapperReturn(?Closure $wrapper, string $methodName, string $returnValue): string
-    {
-        MockController::addData((string)$this->mockClassName, $methodName, 'wrapper', $wrapper);
-        $return = ($returnValue) ? "return " : "";
+        if ($type === 'never') {
+            $message = var_export("Mocked method {$this->className}::{$name}() must throw or terminate.", true);
+            $behavior .= "throw new \\BadMethodCallException({$message});";
+        }
+
+        $parameterList = implode(', ', $parameterList);
         return "
-            if (isset(\$data->wrapper) && \$data->wrapper instanceof \\Closure) {
-                {$return}call_user_func_array(\$data->wrapper, func_get_args());
+            {$visibility}{$static} function {$reference}{$name}({$parameterList}){$signature}
+            {
+                {$prepareArguments}
+                {$record}
+                {$behavior}
             }
-            {$returnValue}
-            ";
+        ";
     }
 
-    /**
-     * Generates the signature for a method, including type hints, default values, and by-reference indicators.
-     *
-     * @param ReflectionMethod $method The reflection object for the method to analyze.
-     * @return string The generated method signature.
-     */
-    protected function generateMethodSignature(ReflectionMethod $method): string
+    private function renderParameter(ReflectionParameter $parameter, ReflectionClass $scope, mixed $default): string
     {
-        $params = [];
-        foreach ($method->getParameters() as $param) {
-            $paramStr = '';
-            if ($param->hasType()) {
-                $getType = (string)$param->getType();
-                $paramStr .= $getType . ' ';
-            }
-            if ($param->isPassedByReference()) {
-                $paramStr .= '&';
-            }
-            $paramStr .= '$' . $param->getName();
-            if ($param->isDefaultValueAvailable()) {
-                $paramStr .= ' = ' . var_export($param->getDefaultValue(), true);
-            }
+        $type = $parameter->getType();
+        $prefix = $type ? $this->renderType($type, $scope) . ' ' : '';
+        $reference = $parameter->isPassedByReference() ? '&' : '';
+        $variadic = $parameter->isVariadic() ? '...' : '';
+        $name = '$' . $parameter->getName();
+        $value = $parameter->isDefaultValueAvailable() ? ' = ' . var_export($default, true) : '';
+        return "{$prefix}{$reference}{$variadic}{$name}{$value}";
+    }
 
-            if ($param->isVariadic()) {
-                $paramStr = "...$paramStr";
-            }
+    private function getReturnType(ReflectionMethod $method): string
+    {
+        $type = $method->getReturnType() ?? $method->getTentativeReturnType();
+        return $type === null ? '' : $this->renderType($type, $method->getDeclaringClass());
+    }
 
-            $params[] = $paramStr;
+    private function renderType(ReflectionType $type, ReflectionClass $scope): string
+    {
+        if ($type instanceof ReflectionNamedType) {
+            $name = $this->resolveTypeName($type, $scope);
+            $name = $type->isBuiltin() || $name === 'static' ? $name : '\\' . $name;
+            return $type->allowsNull() && !in_array($name, ['mixed', 'null'], true) ? '?' . $name : $name;
         }
-        return implode(', ', $params);
-    }
+        if (!$type instanceof ReflectionUnionType && !$type instanceof ReflectionIntersectionType) {
+            throw new InvalidArgumentException("Unsupported reflection type: " . $type::class);
+        }
 
-    /**
-     * Determines and retrieves the expected return types of a given method.
-     *
-     * @param ReflectionMethod $method The reflection object for the method to inspect.
-     * @return array An array of the expected return types for the given method.
-     */
-    protected function getReturnType(ReflectionMethod $method): array
-    {
         $types = [];
-        $returnType = $method->getReturnType();
-        if ($returnType instanceof ReflectionNamedType) {
-            $types[] = $returnType->getName();
-        } elseif ($returnType instanceof ReflectionUnionType) {
-            foreach ($returnType->getTypes() as $type) {
-                if (method_exists($type, "getName")) {
-                    $types[] = $type->getName();
+        foreach ($type->getTypes() as $member) {
+            $rendered = $this->renderType($member, $scope);
+            $types[] = $member instanceof ReflectionIntersectionType ? '(' . $rendered . ')' : $rendered;
+        }
+        return implode($type instanceof ReflectionUnionType ? '|' : '&', $types);
+    }
+
+    private function resolveTypeName(ReflectionNamedType $type, ReflectionClass $scope): string
+    {
+        $name = $type->getName();
+        if ($name === 'self') {
+            return $scope->getName();
+        }
+        if ($name === 'parent') {
+            $parent = $scope->getParentClass();
+            if ($parent === false) {
+                throw new InvalidArgumentException("Cannot resolve parent type for {$scope->getName()}.");
+            }
+            return $parent->getName();
+        }
+        return $name;
+    }
+
+    private function createDefaultReturn(ReflectionMethod $method): Closure
+    {
+        $type = $method->getReturnType() ?? $method->getTentativeReturnType();
+        if ($type === null) {
+            return static fn () => 'MockedValue';
+        }
+
+        $defaults = $this->dataTypeMock;
+        return fn (?object $receiver, string $mockClass): mixed => $this->resolveDefault($method, $type, $defaults, $receiver, $mockClass);
+    }
+
+    private function resolveDefault(
+        ReflectionMethod $method,
+        ReflectionType $type,
+        DataTypeMock $defaults,
+        ?object $receiver,
+        string $mockClass
+    ): mixed {
+        $name = $method->getName();
+        $scope = $method->getDeclaringClass();
+        $failure = null;
+        $alternatives = $type instanceof ReflectionUnionType ? $type->getTypes() : [$type];
+        foreach ($alternatives as $alternative) {
+            if ($alternative instanceof ReflectionIntersectionType) {
+                foreach ($alternative->getTypes() as $member) {
+                    $memberName = $this->resolveTypeName($member, $scope);
+                    if (!$receiver instanceof $memberName) {
+                        continue 2;
+                    }
                 }
+                return $receiver;
+            }
+            if (!$alternative instanceof ReflectionNamedType) {
+                throw new InvalidArgumentException("Unsupported reflection type: " . $alternative::class);
             }
 
-        } elseif ($returnType instanceof ReflectionIntersectionType) {
-            $intersect = array_map(
-                fn (ReflectionNamedType $type) => $type->getName(),
-                $returnType->getTypes()
-            );
-            $types[] = $intersect;
+            $typeName = $this->resolveTypeName($alternative, $scope);
+            if ($defaults->hasMockValue($typeName, $name)) {
+                return $defaults->getMockValue($typeName, $name);
+            }
+            if ($typeName === 'mixed' || $typeName === 'null') {
+                return null;
+            }
+            if ($typeName === 'true' || $typeName === 'false') {
+                return $typeName === 'true';
+            }
+            if ($typeName === 'static') {
+                return $receiver ?? $this->createInstance($mockClass);
+            }
+
+            if (class_exists($typeName)) {
+                if (is_a($mockClass, $typeName, true)) {
+                    return $receiver ?? $this->createInstance($mockClass);
+                }
+                $returnClass = new ReflectionClass($typeName);
+                if ($returnClass->isInstantiable() && ($returnClass->getConstructor()?->getNumberOfRequiredParameters() ?? 0) === 0) {
+                    try {
+                        return $returnClass->newInstance();
+                    } catch (Throwable $exception) {
+                        $failure = $exception;
+                    }
+                }
+            } elseif (interface_exists($typeName, false) && is_a($mockClass, $typeName, true)) {
+                return $receiver ?? $this->createInstance($mockClass);
+            }
         }
 
-        if (!in_array("mixed", $types) && $returnType && $returnType->allowsNull()) {
-            $types[] = "null";
+        if ($type->allowsNull()) {
+            return null;
         }
-        return array_unique($types);
+
+        throw new BadMethodCallException(
+            "Cannot supply a default return value for {$scope->getName()}::{$name}() ({$type}). Configure willReturn() or keepOriginal().",
+            0,
+            $failure
+        );
     }
 
-    /**
-     * Generates a mock value for the specified type.
-     *
-     * @param string $typeName The name of the type for which to generate the mock value.
-     * @param bool $nullable Indicates if the returned value can be nullable.
-     * @return string|null Returns a mock value corresponding to the given type, or null if nullable and conditions allow.
-     */
-    protected function getMockValueForType(string $typeName, mixed $method, mixed $value = null, bool $nullable = false): ?string
+    private function readParameterDefault(ReflectionParameter $parameter, bool $render): mixed
     {
-        $dataTypeName = strtolower($typeName);
-        if ($value !== null) {
-            return "return " . DataTypeMock::exportValue($value) . ";";
+        if (!$parameter->isDefaultValueAvailable() && (!$parameter->isOptional() || $parameter->isVariadic())) {
+            return null;
         }
 
-        $methodName = ($method instanceof ReflectionMethod) ? $method->getName() : null;
+        // Reflection would execute a new initializer while reading its value.
+        $expression = strstr((string)$parameter, ' = ');
+        $objectInitializer = $expression !== false && (str_starts_with($expression, ' = new \\')
+            || (str_starts_with($expression, ' = [') && preg_match('/[\[>,]\s*new \\\\/', $expression)));
+        $message = "Cannot mock {$this->className}::{$parameter->getDeclaringFunction()->getName()}() "
+            . "with the default for parameter " . '$' . $parameter->getName() . ".";
 
-        $mock = match ($dataTypeName) {
-            'int', 'integer' => "return " . $this->dataTypeMock->getDataTypeValue('int', $methodName) . ";",
-            'float', 'double' => "return " . $this->dataTypeMock->getDataTypeValue('float', $methodName) . ";",
-            'string' => "return " . $this->dataTypeMock->getDataTypeValue('string', $methodName) . ";",
-            'bool', 'boolean' => "return " . $this->dataTypeMock->getDataTypeValue('bool', $methodName) . ";",
-            'array' => "return " . $this->dataTypeMock->getDataTypeValue('array', $methodName) . ";",
-            'object' => "return " . $this->dataTypeMock->getDataTypeValue('object', $methodName) . ";",
-            'resource' => "return " . $this->dataTypeMock->getDataTypeValue('resource', $methodName) . ";",
-            'callable' => "return " . $this->dataTypeMock->getDataTypeValue('callable', $methodName) . ";",
-            'iterable' => "return " . $this->dataTypeMock->getDataTypeValue('iterable', $methodName) . ";",
-            'null' => "return " . $this->dataTypeMock->getDataTypeValue('null', $methodName) . ";",
-            'void' => "",
-            'self' => (is_object($method) && method_exists($method, "isStatic") && $method->isStatic()) ? 'return new self();' : 'return $this;',
-            /** @var class-string $typeName */
-            default => (class_exists($typeName))
-                ? "return new class() extends " . $typeName . " {};"
-                : "return null;",
+        if (!$parameter->isDefaultValueAvailable() || $objectInitializer) {
+            if (!$render) {
+                return null;
+            }
+            throw new InvalidArgumentException($message);
+        }
 
-        };
-        return $nullable && rand(0, 1) ? null : $mock;
+        try {
+            $default = $parameter->getDefaultValue();
+        } catch (Throwable $exception) {
+            throw new InvalidArgumentException($message, 0, $exception);
+        }
+        $this->validateParameterDefault($default, $message);
+        return $default;
+    }
+
+    private function validateParameterDefault(mixed $value, string $message): void
+    {
+        if (is_array($value)) {
+            foreach ($value as $item) {
+                $this->validateParameterDefault($item, $message);
+            }
+        } elseif ($value !== null && !is_scalar($value) && !$value instanceof UnitEnum) {
+            throw new InvalidArgumentException($message);
+        }
     }
 
     /**
-     * Build a method information array from a ReflectionMethod instance
+     * Build method metadata from the original declaration for deferred validation.
      *
-     * @param ReflectionMethod $refMethod
-     * @return array
+     * @return array{name: string, parameters: list<array{name: string, default: mixed, ...}>, ...}
      */
     public function getMethodInfoAsArray(ReflectionMethod $refMethod): array
     {
         $params = [];
+        $render = !$refMethod->isFinal() && !$refMethod->isPrivate();
         foreach ($refMethod->getParameters() as $param) {
             $params[] = [
                 'name'        => $param->getName(),
@@ -513,7 +560,8 @@ final class MockBuilder
                 'isOptional'  => $param->isOptional(),
                 'isVariadic'  => $param->isVariadic(),
                 'isReference' => $param->isPassedByReference(),
-                'default'     => $param->isDefaultValueAvailable() ? $param->getDefaultValue() : null,
+                'hasDefault'  => $param->isDefaultValueAvailable(),
+                'default'     => $this->readParameterDefault($param, $render),
             ];
         }
 
