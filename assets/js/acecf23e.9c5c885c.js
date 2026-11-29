@@ -1,0 +1,1 @@
+"use strict";(globalThis.webpackChunkunitary=globalThis.webpackChunkunitary||[]).push([[1903],{1912(a){a.exports=JSON.parse('{"blogBasePath":"/unitary/blog","blogTitle":"Blog","authorsListPath":"/unitary/blog/authors"}')}}]);
