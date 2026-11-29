@@ -14,14 +14,20 @@ declare(strict_types=1);
 namespace MaplePHP\Unitary\Support\TestUtils;
 
 use BadMethodCallException;
+use MaplePHP\Unitary\Support\Helpers;
+use InvalidArgumentException;
 use MaplePHP\Unitary\Console\Enum\CoverageIssue;
 
+/** @api */
 class CodeCoverage
 {
-    private ?string $projectRootDir;
+    private string $projectRootDir;
+    private bool $collecting = false;
     private CoverageIssue $coverageIssue = CoverageIssue::None;
+    /** @var array<string, array<int, int>>|null */
     private ?array $data = null;
-    private ?string $path = null;
+    private string $path;
+    /** @var list<string> */
     private array $exclude = [];
     /** @var array<int, string> */
     private const DEFAULT_EXCLUDED_FILES = [
@@ -50,8 +56,13 @@ class CodeCoverage
 
     public function __construct(?string $projectRootDir = null)
     {
-        $this->projectRootDir = $projectRootDir;
-        $this->exclude = self::DEFAULT_EXCLUDED_FILES;
+        $directory = realpath($projectRootDir ?? '.');
+        if ($directory === false || !is_dir($directory)) {
+            throw new InvalidArgumentException("Coverage project directory does not exist.");
+        }
+        $this->projectRootDir = $directory;
+        $this->path = $directory;
+        $this->exclude([]);
     }
 
     /**
@@ -61,9 +72,6 @@ class CodeCoverage
      */
     public function hasXdebug(): bool
     {
-        if ($this->hasIssue()) {
-            return false;
-        }
         if (!function_exists('xdebug_info')) {
             $this->coverageIssue = CoverageIssue::MissingXdebug;
             return false;
@@ -81,8 +89,17 @@ class CodeCoverage
         if (!$this->hasXdebug()) {
             return false;
         }
-        $mode = ini_get('xdebug.mode');
-        if ($mode === false || !str_contains($mode, 'coverage')) {
+        // XDEBUG_MODE can override the INI value for the running process.
+        if (version_compare((string)phpversion('xdebug'), '3.1', '>=')) {
+            $modes = xdebug_info('mode');
+        } else {
+            $mode = getenv('XDEBUG_MODE');
+            if ($mode === false || $mode === '' || $mode === '0') {
+                $mode = (string)ini_get('xdebug.mode');
+            }
+            $modes = explode(',', $mode);
+        }
+        if (!is_array($modes) || !in_array('coverage', $modes, true)) {
             $this->coverageIssue = CoverageIssue::MissingCoverage;
             return false;
         }
@@ -96,13 +113,22 @@ class CodeCoverage
      * that are typically excluded. To override and reset the list completely,
      * pass `true` as the second argument.
      *
-     * @param array $exclude Additional files or directories to exclude.
+     * @param list<string> $exclude Additional files or directories to exclude.
      * @param bool $reset If true, replaces the default excluded list instead of merging with it.
      * @return void
      */
     public function exclude(array $exclude, bool $reset = false): void
     {
-        $this->exclude = (!$reset) ? array_merge(self::DEFAULT_EXCLUDED_FILES, $exclude) : $exclude;
+        $this->exclude = $exclude;
+        if (!$reset) {
+            $this->exclude = array_merge(self::DEFAULT_EXCLUDED_FILES, $exclude);
+            $prefix = rtrim($this->projectRootDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+            foreach (Helpers::vendorDirectories() as $directory => $_) {
+                if (str_starts_with($directory, $prefix)) {
+                    $this->exclude[] = str_replace(DIRECTORY_SEPARATOR, '/', substr($directory, strlen($prefix)));
+                }
+            }
+        }
     }
 
     /**
@@ -115,11 +141,26 @@ class CodeCoverage
      */
     public function start(?string $path = null): void
     {
-        $this->path = $path;
-        $this->data = [];
-        if ($this->hasXdebugCoverage()) {
-            \xdebug_start_code_coverage(XDEBUG_CC_UNUSED | XDEBUG_CC_DEAD_CODE);
+        if ($this->collecting) {
+            throw new BadMethodCallException("Code coverage is already running.");
         }
+        $path ??= $this->projectRootDir;
+        $source = realpath($path);
+        if ($source === false) {
+            throw new InvalidArgumentException("Coverage path does not exist: " . $path);
+        }
+        $this->path = $source;
+        $this->data = [];
+        $this->coverageIssue = CoverageIssue::None;
+        if (!$this->hasXdebugCoverage()) {
+            return;
+        }
+        if (xdebug_code_coverage_started()) {
+            $this->coverageIssue = CoverageIssue::AlreadyRunning;
+            return;
+        }
+        xdebug_start_code_coverage((int)XDEBUG_CC_UNUSED | (int)XDEBUG_CC_DEAD_CODE);
+        $this->collecting = true;
     }
 
     /**
@@ -135,11 +176,16 @@ class CodeCoverage
         if ($this->data === null) {
             throw new BadMethodCallException("You must start code coverage before you can end it");
         }
-        if ($this->hasXdebugCoverage()) {
-
-            $this->data = \xdebug_get_code_coverage();
-            \xdebug_stop_code_coverage();
-
+        if ($this->collecting) {
+            try {
+                // This collector starts Xdebug without branch checking, so each file maps line numbers to statuses.
+                /** @var array<string, array<int, int>> $lines */
+                $lines = xdebug_get_code_coverage();
+                $this->data = $lines;
+            } finally {
+                xdebug_stop_code_coverage();
+                $this->collecting = false;
+            }
         }
     }
 
@@ -152,39 +198,51 @@ class CodeCoverage
      */
     protected function excludePattern(string $file): bool
     {
-        $filename = basename($file);
-        $file = str_replace($this->projectRootDir, "", $file);
+        $prefix = rtrim($this->projectRootDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+        $relative = str_starts_with($file, $prefix) ? substr($file, strlen($prefix)) : $file;
+        $relative = str_replace(DIRECTORY_SEPARATOR, '/', $relative);
         foreach ($this->exclude as $pattern) {
-            if (preg_match('#/' . preg_quote($pattern, '#') . '(/|$)#', $file)) {
+            if (fnmatch($pattern, basename($relative)) ||
+                str_contains('/' . $relative . '/', '/' . trim($pattern, '/') . '/')) {
                 return true;
-            }
-            if (str_ends_with($pattern, '*')) {
-                $prefix = substr($pattern, 0, -1);
-                if (str_starts_with($filename, $prefix)) {
-                    return true;
-                }
             }
         }
         return false;
     }
 
     /**
+     * A test file or excluded test directory measures the project's source. An
+     * included directory keeps its historical role as a narrower coverage scope.
+     */
+    public function sourceDirectoryForTests(string|false $testPath): string
+    {
+        if ($testPath !== false && $testPath !== $this->projectRootDir && is_dir($testPath) && !$this->excludePattern($testPath)) {
+            return $testPath;
+        }
+        return $this->projectRootDir;
+    }
+
+    /**
      * Get a Coverage result, will return false if there is an error
      *
-     * @return array|false
+     * @return array{totalLines: int, executedLines: int, percent: float|int}|false
      */
     public function getResponse(): array|false
     {
         if ($this->hasIssue()) {
             return false;
         }
+        if ($this->data === null || $this->collecting) {
+            throw new BadMethodCallException("End code coverage before requesting the report.");
+        }
+        $prefix = rtrim($this->path, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
         $totalLines = 0;
         $executedLines = 0;
         foreach ($this->data as $file => $lines) {
-            if ($this->excludePattern($file) || !($this->path !== null && str_starts_with($file, $this->path))) {
+            // Ignore generated code and sibling directories with a common name prefix.
+            if (($file !== $this->path && !str_starts_with($file, $prefix)) || !is_file($file) || $this->excludePattern($file)) {
                 continue;
             }
-            //Add key "=> $line" for line numbers
             foreach ($lines as $status) {
                 if ($status === -2) {
                     continue;
@@ -195,7 +253,7 @@ class CodeCoverage
                 }
             }
         }
-        $percent = $totalLines > 0 ? round(($executedLines / $totalLines) * 100, 2) : 0;
+        $percent = $totalLines > 0 ? round((float)($executedLines / $totalLines) * 100.0, 2) : 0;
         return [
             'totalLines' => $totalLines,
             'executedLines' => $executedLines,
@@ -206,7 +264,7 @@ class CodeCoverage
     /**
      * Get raw data
      *
-     * @return array
+     * @return array<string, array<int, int>>
      */
     public function getRawData(): array
     {

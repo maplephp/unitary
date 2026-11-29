@@ -19,6 +19,6 @@ function unitary_group(string|TestConfig $message, Closure $expect, ?TestConfig 
 if (!function_exists('group')) {
     function group(string|TestConfig $message, Closure $expect, ?TestConfig $config = null): void
     {
-        unitary_group(...func_get_args());
+        unitary_group($message, $expect, $config);
     }
 }

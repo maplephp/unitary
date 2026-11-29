@@ -34,6 +34,11 @@ class MethodRegistry
         self::$methods[$class] = [];
     }
 
+    protected static function forgetMethods(string $class): void
+    {
+        unset(self::$methods[$class]);
+    }
+
     /**
      * Access method pool
      * @param string $class
@@ -61,6 +66,15 @@ class MethodRegistry
         if (is_null($this->mocker)) {
             throw new BadMethodCallException("MockBuilder is not set yet.");
         }
+        $class = $this->mocker->getReflectionClass();
+        if (!$class->hasMethod($name)) {
+            throw new BadMethodCallException("Method '{$name}' does not exist in class '{$class->getName()}'.");
+        }
+        $method = $class->getMethod($name);
+        if ($method->isPrivate() && $method->getDeclaringClass()->getName() !== $class->getName()) {
+            throw new BadMethodCallException("Cannot configure inherited private method '{$name}' on '{$class->getName()}'.");
+        }
+        $name = $method->getName();
         self::$methods[$this->mocker->getMockedClassName()][$name] = new MockedMethod($this->mocker);
         return self::$methods[$this->mocker->getMockedClassName()][$name];
     }
@@ -103,13 +117,17 @@ class MethodRegistry
         return isset(self::$methods[$this->mocker->getMockedClassName()][$name]);
     }
 
+    /**
+     * @param array<array-key, string> $names
+     * @return array<array-key, string>
+     */
     public function getSelected(array $names): array
     {
         if (is_null($this->mocker)) {
             throw new BadMethodCallException("MockBuilder is not set yet.");
         }
 
-        return array_filter($names, fn ($name) => $this->has($name));
+        return array_filter($names, fn (string $name): bool => $this->has($name));
     }
 
 }

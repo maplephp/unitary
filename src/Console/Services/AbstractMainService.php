@@ -3,6 +3,7 @@
 namespace MaplePHP\Unitary\Console\Services;
 
 use MaplePHP\Emitron\Contracts\ConfigPropsInterface;
+use MaplePHP\Unitary\Console\ConsoleBindings;
 use Psr\Container\ContainerExceptionInterface;
 use Psr\Container\ContainerInterface;
 use Psr\Container\NotFoundExceptionInterface;
@@ -30,11 +31,11 @@ abstract class AbstractMainService
     {
         $this->response = $response;
         $this->container = $container;
-        $this->args = $this->container->get("args");
-        $this->request = $this->container->get("request");
-        $this->configs = $this->container->get("configuration");
-        $this->command = $this->container->get("command");
-        $this->props = $this->container->get("props");
+        $this->args = ConsoleBindings::args($this->container);
+        $this->request = ConsoleBindings::get($this->container, 'request', RequestInterface::class);
+        $this->configs = ConsoleBindings::get($this->container, 'configuration', DispatchConfigInterface::class);
+        $this->command = ConsoleBindings::get($this->container, 'command', Command::class);
+        $this->props = ConsoleBindings::props($this->container);
     }
 
 }

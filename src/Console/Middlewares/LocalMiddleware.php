@@ -6,11 +6,14 @@ use Psr\Container\ContainerExceptionInterface;
 use Psr\Container\ContainerInterface;
 use Psr\Container\NotFoundExceptionInterface;
 use MaplePHP\DTO\Format\Clock;
+use MaplePHP\Emitron\Contracts\ConfigPropsInterface;
+use MaplePHP\Unitary\Console\ConsoleBindings;
 use Psr\Http\Server\MiddlewareInterface;
 use Psr\Http\Server\RequestHandlerInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 
+/** @api Default locale setup for custom console middleware stacks. */
 class LocalMiddleware implements MiddlewareInterface
 {
     private ContainerInterface $container;
@@ -36,14 +39,17 @@ class LocalMiddleware implements MiddlewareInterface
      * @throws ContainerExceptionInterface
      * @throws NotFoundExceptionInterface
      */
+    #[\Override]
     public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
     {
-        $props = $this->container->get("props");
-        if($props->locale !== null) {
-            Clock::setDefaultLocale($props->locale);
+        $props = ConsoleBindings::get($this->container, 'props', ConfigPropsInterface::class);
+        $locale = ConsoleBindings::stringProp($props, 'locale');
+        if ($locale !== null) {
+            Clock::setDefaultLocale($locale);
         }
-        if($props->timezone !== null) {
-            Clock::setDefaultTimezone($props->timezone);
+        $timezone = ConsoleBindings::stringProp($props, 'timezone');
+        if ($timezone !== null) {
+            Clock::setDefaultTimezone($timezone);
         }
         return $handler->handle($request);
     }

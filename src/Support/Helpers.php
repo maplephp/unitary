@@ -12,7 +12,11 @@ declare(strict_types=1);
 
 namespace MaplePHP\Unitary\Support;
 
+use Closure;
+use Composer\Autoload\ClassLoader;
 use ErrorException;
+use ReflectionFunction;
+use RuntimeException;
 use Exception;
 use MaplePHP\Blunder\ExceptionItem;
 use MaplePHP\Blunder\Handlers\CliHandler;
@@ -20,6 +24,78 @@ use MaplePHP\DTO\Format\Str;
 
 final class Helpers
 {
+    /**
+     * Bind anonymous instance callbacks while preserving the receiver of named callables.
+     */
+    public static function bindCallback(Closure $callback, object $instance): Closure
+    {
+        $function = new ReflectionFunction($callback);
+        if ($function->isStatic() || !$function->isAnonymous()) {
+            return $callback;
+        }
+        return $callback->bindTo($instance) ?? throw new RuntimeException("Cannot bind the test callback.");
+    }
+
+    /** @return array<string, true> Absolute Composer dependency directories visible to the active autoloaders. */
+    public static function vendorDirectories(): array
+    {
+        $directories = [];
+        if (method_exists(ClassLoader::class, 'getRegisteredLoaders')) {
+            foreach (array_keys(ClassLoader::getRegisteredLoaders()) as $path) {
+                $directory = realpath($path);
+                if ($directory !== false) {
+                    $directories[$directory] = true;
+                }
+            }
+        }
+        return $directories;
+    }
+
+    /**
+     * Locate the project that owns the working directory of a CLI invocation.
+     */
+    public static function projectDirectory(string $directory): string
+    {
+        $resolved = realpath($directory);
+        if ($resolved !== false) {
+            $directory = $resolved;
+        }
+        $current = $directory;
+        while (true) {
+            if (is_file($current . '/composer.json') || is_file($current . '/unitary.config.php')) {
+                return $current;
+            }
+            $parent = dirname($current);
+            if ($parent === $current) {
+                return $directory;
+            }
+            $current = $parent;
+        }
+    }
+
+    /**
+     * Resolve a user-supplied path against its base directory before checking the filesystem.
+     */
+    public static function resolvePath(string $path, string $directory): string
+    {
+        if ($path === '') {
+            return $directory;
+        }
+        if ($directory === '' || str_starts_with($path, '/') ||
+            (DIRECTORY_SEPARATOR === '\\' && (str_starts_with($path, '\\') || preg_match('~^[a-z]:[/\\\\]~i', $path)))) {
+            return $path;
+        }
+        return rtrim($directory, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $path;
+    }
+
+    public static function testPath(string $workingDir, string $projectDir, ?string $requested, ?string $configured): string
+    {
+        if ($requested !== null) {
+            return self::resolvePath($requested, $workingDir);
+        }
+        return $configured === null ? $workingDir : self::resolvePath($configured, $projectDir);
+    }
+
     /**
      * Convert bytes to megabytes and return as a string with fixed precision.
      *
@@ -186,9 +262,6 @@ final class Helpers
     public static function md5Array(array $array): string
     {
         $normalized = json_encode($array, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
-        if($normalized === false) {
-            return '';
-        }
         return md5($normalized);
     }
 

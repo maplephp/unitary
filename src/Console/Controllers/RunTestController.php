@@ -2,15 +2,18 @@
 
 namespace MaplePHP\Unitary\Console\Controllers;
 
+use MaplePHP\Blunder\Exceptions\BlunderErrorException;
 use MaplePHP\Blunder\Exceptions\BlunderSoftException;
 use MaplePHP\DTO\Format\Clock;
-use MaplePHP\Unitary\Discovery\TestDiscovery;
+use MaplePHP\Unitary\Console\ConsoleBindings;
 use MaplePHP\Unitary\Renders\CliRenderer;
 use MaplePHP\Unitary\Console\Services\RunTestService;
 use MaplePHP\Unitary\Support\Helpers;
+use MaplePHP\Unitary\Unit;
 use Psr\Http\Message\ResponseInterface;
 use MaplePHP\Unitary\Renders\JUnitRenderer;
 
+/** @api Default test controller with hooks for custom console output. */
 class RunTestController extends DefaultController
 {
 
@@ -19,14 +22,15 @@ class RunTestController extends DefaultController
      */
     public function index(RunTestService $service): ResponseInterface
     {
-        switch ($this->props->type)
+        $type = ConsoleBindings::stringProp($this->props, 'type');
+        switch ($type)
         {
             case "junit": case "xml":
                 return $this->runJUnit($service);
-            default;
-                if(!($this->props->type === null || $this->props->type === "cli" || $this->props->type === "default")) {
+            default:
+                if(!($type === null || $type === "cli" || $type === "default")) {
                     throw new BlunderSoftException(
-                        "Unsupported argument type value: \"{$this->props->type}\". See the help documentation for details."
+                        "Unsupported argument type value: \"{$type}\". See the help documentation for details."
                     );
                 }
                 return $this->runCli($service);
@@ -49,31 +53,51 @@ class RunTestController extends DefaultController
      */
     protected function runJUnit(RunTestService $service): ResponseInterface
     {
+        if (!class_exists(\XMLWriter::class)) {
+            throw new BlunderSoftException('JUnit output requires the XMLWriter extension.');
+        }
         $suites = new \XMLWriter();
         $suites->openMemory();
         $suites->setIndent(true);
         $suites->setIndentString("    ");
-        $handler  = new JUnitRenderer($suites);
-        $response = $service->run($handler);
+        $handler = new JUnitRenderer($suites);
 
-        // 2) Get the suites XML fragment
-        $suitesXml = $suites->outputMemory();
+        // Test files can produce output while being loaded, before a group starts.
+        $bufferLevel = ob_get_level();
+        $output = '';
+        ob_start();
+        // Blunder clears every output buffer before turning a PHP warning into an exception.
+        set_error_handler(static function (int $severity, string $message, string $file, int $line): bool {
+            if ((error_reporting() & $severity) === 0) {
+                return false;
+            }
+            throw new BlunderErrorException($message, 0, $severity, $file, $line);
+        }, E_WARNING | E_USER_ERROR | E_RECOVERABLE_ERROR);
+        try {
+            $response = $service->run($handler);
+        } finally {
+            restore_error_handler();
+            while (ob_get_level() > $bufferLevel) {
+                $flags = ob_get_status()['flags'] ?? 0;
+                if (!is_int($flags) || ($flags & PHP_OUTPUT_HANDLER_REMOVABLE) === 0) {
+                    break;
+                }
+                $output = (string)ob_get_clean() . $output;
+            }
+            if ($output !== '') {
+                $handler->outputBuffer($output);
+                $handler->buildNotes();
+            }
+        }
 
-        // Duration: pick your source (internal timer is fine)
-        $inst = TestDiscovery::getUnitaryInst(true);
         $xml = new \XMLWriter();
         $xml->openMemory();
         $xml->setIndent(true);
         $xml->setIndentString("    ");
         $xml->startDocument('1.0', 'UTF-8');
         $xml->startElement('testsuites');
-        $xml->writeAttribute('tests', (string)$inst::getTotalTests());
-        $xml->writeAttribute('failures', (string)$inst::getTotalFailed());
-        $xml->writeAttribute('errors', (string)$inst::getTotalErrors());
-        $xml->writeAttribute('time', Helpers::formatDuration($inst::getTotalDuration()));
-        // Optional: $xml->writeAttribute('skipped', (string)$totalSkipped);
-
-        $xml->writeRaw($suitesXml);
+        $handler->writeTotals($xml);
+        $xml->writeRaw($suites->outputMemory());
         $xml->endElement();
         $xml->endDocument();
 
@@ -91,23 +115,22 @@ class RunTestController extends DefaultController
      */
     protected function buildFooter(): void
     {
-        $inst = TestDiscovery::getUnitaryInst(true);
         $dot = $this->command->getAnsi()->middot();
         $this->command->message($this->command->getAnsi()->line(80));
         $this->command->message(
             $this->command->getAnsi()->style(
-                ["bold", $inst::isSuccessful() ? "green" : "red"],
-                "\nTests: " . $inst::getTotalTests() . " $dot " .
-                "Failures: " . $inst::getTotalFailed() . " $dot " .
-                "Errors: " . $inst::getTotalErrors() . " $dot " .
-                "Skipped: " . $inst::getTotalSkipped() . " \n"
+                ["bold", Unit::isSuccessful() ? "green" : "red"],
+                "\nTests: " . Unit::getTotalTests() . " $dot " .
+                "Failures: " . Unit::getTotalFailed() . " $dot " .
+                "Errors: " . Unit::getTotalErrors() . " $dot " .
+                "Skipped: " . Unit::getTotalSkipped() . " \n"
             )
         );
         $this->command->message(
             $this->command->getAnsi()->style(
                 ["italic", "grey"],
-                "Duration: " . Helpers::formatDuration($inst::getTotalDuration()) . " seconds $dot " .
-                "Memory: " . Helpers::byteToMegabyte($inst::getTotalMemory()) . " MB $dot " .
+                "Duration: " . Helpers::formatDuration(Unit::getTotalDuration()) . " seconds $dot " .
+                "Memory: " . Helpers::byteToMegabyte((int)Unit::getTotalMemory()) . " MB $dot " .
                 "Date: " . Clock::value("now")->iso() . "\n"
             )
         );

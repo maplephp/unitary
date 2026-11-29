@@ -8,11 +8,12 @@ use MaplePHP\Unitary\TestItem;
 use MaplePHP\Unitary\TestUnit;
 use RuntimeException;
 
+/** @api */
 class CliRenderer extends AbstractRenderHandler
 {
 	private Command $command;
-	private string $color;
-	private string $flag;
+	private string $color = "brightBlue";
+	private string $flag = "";
 	private bool $hardStop = false;
 
 	/**
@@ -23,14 +24,14 @@ class CliRenderer extends AbstractRenderHandler
 	public function __construct(Command $command)
 	{
 		$this->command = $command;
-		// Pass the active stream to `AbstractRenderHandler::getBody()`
-		$this->body = $this->command->getStream();
+		parent::__construct($command->getStream());
 	}
 
 	/**
 	 * {@inheritDoc}
 	 * @throws ErrorException
 	 */
+	#[\Override]
 	public function buildBody(): void
 	{
 		$this->initDefault();
@@ -51,10 +52,11 @@ class CliRenderer extends AbstractRenderHandler
 
 		if (($this->show || !$this->case->getConfig()->skip)) {
 			// Show possible warnings
-			if ($this->case->getWarning()) {
+			$warning = $this->case->getWarning();
+			if ($warning !== null && (bool)$warning) {
 				$this->command->message("");
 				$this->command->message(
-					$this->command->getAnsi()->style(["italic", "yellow"], $this->case->getWarning())
+					$this->command->getAnsi()->style(["italic", "yellow"], $warning)
 				);
 			}
 
@@ -68,6 +70,7 @@ class CliRenderer extends AbstractRenderHandler
 	/**
 	 * {@inheritDoc}
 	 */
+	#[\Override]
 	public function buildNotes(): void
 	{
 		if ($this->outputBuffer) {
@@ -99,9 +102,9 @@ class CliRenderer extends AbstractRenderHandler
 		$dot = $this->command->getAnsi()->middot();
 		if ($this->hardStop && $this->case->getFailedCount()) {
 			$passed = $this->command->getAnsi()->style(["bold"], "Failed: ");
-			$passed .= $this->command->getAnsi()->style([$this->color], $this->case->getFailedCount());
+			$passed .= $this->command->getAnsi()->style([$this->color], (string)$this->case->getFailedCount());
 			$passed .= $this->command->getAnsi()->style(["grey"], " {$dot} ");
-			$passed .= $this->command->getAnsi()->style(["bold"], "Executed: ") . $this->command->getAnsi()->style(["yellow"], $this->case->getTotal());
+			$passed .= $this->command->getAnsi()->style(["bold"], "Executed: ") . $this->command->getAnsi()->style(["yellow"], (string)$this->case->getTotal());
 			$passed .= $this->command->getAnsi()->style(["grey"], " (hard stop)");
 
 		} else {
@@ -131,7 +134,6 @@ class CliRenderer extends AbstractRenderHandler
 	 */
 	protected function showFailedTests(): void
 	{
-		$this->hardStop = false;
 		if (($this->show || !$this->case->getConfig()->skip)) {
 			$length = count($this->tests);
 			foreach ($this->tests as $index => $test) {
@@ -161,40 +163,35 @@ class CliRenderer extends AbstractRenderHandler
 						$this->command->message($this->command->getAnsi()->style(["grey"], " → {$trace['code']}"));
 					}
 
-					if ($test->hasError()) {
-						// IF error has been triggered in validation closure
+					if ($test->getThrowable() !== null) {
 						if ($this->show) {
 							$this->command->message($this->getErrorMessage($test));
 						} else {
-							$this->command->message($this->getSmallErrorMessage($test) . "→ failed");
+							$this->command->message($this->getSmallErrorMessage($test));
 						}
+					}
 
-					} else {
+					if (!$test->hasError()) {
 						foreach ($test->getUnits() as $unit) {
 							/** @var TestItem $unit */
-							if (!$unit->isValid()) {
-								if ($this->show && $this->case->getHasError()) {
-									$this->command->message($this->getErrorMessage($test));
-								} else {
-									$failedMsg = $this->getMessage($test, $unit);
-									$compare = $this->getComparison($unit, $failedMsg);
+							if ($unit->isValid()) {
+								continue;
+							}
+							$failedMsg = $this->getMessage($test, $unit);
+							$compare = $this->getComparison($unit, $failedMsg);
 
-									if ($unit->getStringifyArgs() !== "") {
-										$this->command->message($this->command->getAnsi()->style($this->color, $failedMsg));
-									} else {
-										$validation = $unit->getValidation();
-										if (!empty($validation)) {
-											$validationWithPad = $this->padString($test, $validation);
-											$this->command->message($this->command->getAnsi()->style(['yellow', 'italic'], $validationWithPad));
-										}
-									}
-
-									if ($compare !== "") {
-										$this->command->message(
-											$this->command->getAnsi()->style($this->color, $compare)
-										);
-									}
+							if ($unit->getStringifyArgs() !== "") {
+								$this->command->message($this->command->getAnsi()->style($this->color, $failedMsg));
+							} else {
+								$validation = $unit->getValidation();
+								if (!empty($validation)) {
+									$validationWithPad = $this->padString($test, $validation);
+									$this->command->message($this->command->getAnsi()->style(['yellow', 'italic'], $validationWithPad));
 								}
+							}
+
+							if ($compare !== "") {
+								$this->command->message($this->command->getAnsi()->style($this->color, $compare));
 							}
 						}
 					}
@@ -225,6 +222,7 @@ class CliRenderer extends AbstractRenderHandler
 	 */
 	protected function initDefault(): void
 	{
+		$this->hardStop = false;
 		$this->color = ($this->case->hasFailed() ? "brightRed" : "brightBlue");
 		$this->flag = $this->command->getAnsi()->style(['blueBg', 'brightWhite'], " PASS ");
 		if ($this->case->hasFailed()) {
@@ -233,9 +231,7 @@ class CliRenderer extends AbstractRenderHandler
 		if ($this->case->getConfig()->skip) {
 			$this->color = "yellow";
 			$this->flag = $this->command->getAnsi()->style(['brightYellowBg', 'black'], " SKIP ");
-		}
-
-		if ($this->case->getHasError()) {
+		} elseif ($this->case->getHasError()) {
 			$this->flag = $this->command->getAnsi()->style(['redBg', 'brightWhite'], " ERROR ");
 		}
 	}

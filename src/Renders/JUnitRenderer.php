@@ -7,148 +7,237 @@ use MaplePHP\Unitary\Support\Helpers;
 use MaplePHP\Unitary\TestItem;
 use MaplePHP\Unitary\TestUnit;
 use RuntimeException;
+use Throwable;
 use XMLWriter;
 
+/**
+ * @api
+ * @psalm-type ReportCounts = array{tests: int, failures: int, errors: int, skipped: int}
+ */
 class JUnitRenderer extends AbstractRenderHandler
 {
+    private const EMPTY_COUNTS = ['tests' => 0, 'failures' => 0, 'errors' => 0, 'skipped' => 0];
+    private const COUNT_BY_STATUS = ['failure' => 'failures', 'error' => 'errors', 'skipped' => 'skipped'];
+
     private XMLWriter $xml;
+    /** @var ReportCounts */
+    private array $counts = self::EMPTY_COUNTS;
+    private float $duration = 0;
+    private ?Throwable $lastReportedException = null;
 
     /**
-     * Pass the main command and stream to handler
+     * Use the writer for the suites that make up the report.
      */
     public function __construct(XMLWriter $xml)
     {
+        parent::__construct();
         $this->xml = $xml;
     }
 
     /**
      * {@inheritDoc}
-     * @throws \Exception
      */
+    #[\Override]
     public function buildBody(): void
     {
-        $className = $this->getClassName();
-        $msg = (string)$this->case->getMessage();
-        $duration = Helpers::formatDuration($this->case->getDuration());
-        $skippedCount = ($this->case->getSkipped() > 0) ? count($this->tests) : 0;
-
-        $this->xml->startElement('testsuite');
-        $this->xml->writeAttribute('name', $msg);
-        $this->xml->writeAttribute('tests', (string)$this->case->getCount());
-        $this->xml->writeAttribute('failures', (string)$this->case->getFailedCount());
-        $this->xml->writeAttribute('errors', (string)$this->case->getErrors());
-        $this->xml->writeAttribute('skipped', (string)$skippedCount);
-        $this->xml->writeAttribute('time', $duration);
-        $this->xml->writeAttribute('timestamp', Clock::value("now")->iso());
-        $this->xml->writeAttribute('id', $this->checksum);
-        if($this->case->getConfig()->select) {
-            $this->xml->writeAttribute('name', $this->case->getConfig()->select);
+        $config = $this->case->getConfig();
+        $name = $config->select !== '' ? $config->select : (string)$this->case->getMessage();
+        $tests = $this->tests;
+        if ($config->skip && $tests === []) {
+            $tests[] = new TestUnit($name);
         }
 
-        if ($this->show || $this->alwaysShowFiles || $this->verbose) {
-            $this->xml->writeAttribute('file', $this->suitName);
-        }
-
-        foreach ($this->tests as $test) {
-            if (!($test instanceof TestUnit)) {
-                throw new RuntimeException("The @cases (object->array) should return a row with instanceof TestUnit.");
+        $results = [];
+        $counts = self::EMPTY_COUNTS;
+        foreach ($tests as $test) {
+            if (!$test instanceof TestUnit) {
+                throw new RuntimeException('The suite must contain instances of ' . TestUnit::class . '.');
             }
-            $caseMsg = str_replace('"', "'", (string)$this->getCaseName($test));
-            $this->xml->startElement('testcase');
-            $this->xml->writeAttribute('classname', $className);
-            $this->xml->writeAttribute('name', $caseMsg);
-            $this->xml->writeAttribute('time', $duration);
-            if (!$test->isValid()) {
-                $trace = $test->getCodeLine();
-                //$this->xml->writeAttribute('file', $trace['file']);
-                //$this->xml->writeAttribute('line', $trace['line']);
-                $errorType = $this->getErrorType($test);
-                $type = str_replace('"', "'", $this->getType($test));
-                //$errorMsg = ($this->isPHPError($test)) ? "PHP Error" : "Unhandled exception";
-                if($test->hasError()) {
-                    // IF error has been triggered in validation closure
-                    $this->buildErrors($test, $errorType, $type);
+            $status = $this->getStatus($test, $config->skip);
+            // Prepare diagnostics before writing the suite so they cannot leave a partial report.
+            $failure = $status === 'failure' && $test->getThrowable() === null
+                ? $this->formatValidationFailure($test)
+                : null;
+            $results[] = [$test, $status, $failure];
+            $counts['tests']++;
+            if ($status !== '') {
+                $counts[self::COUNT_BY_STATUS[$status]]++;
+            }
+        }
 
-                } else if(!$this->case->getConfig()->skip) {
-                    foreach ($test->getUnits() as $unit) {
-                        /** @var TestItem $unit */
-                        if (!$unit->isValid()) {
+        $duration = $this->case->getDuration();
+        $className = $this->getClassName();
+        $this->startSuite($name, $counts, $duration);
+        $this->writeAttribute('id', $this->checksum);
+        if ($this->show || $this->alwaysShowFiles || $this->verbose) {
+            $this->writeAttribute('file', $this->suitName);
+        }
 
-                            if($this->case->getHasError()) {
-                                $this->buildErrors($test, $errorType, $type);
-
-                            } else {
-                                //$testMsg = (string)$test->getMessage();
-                                $failedMsg = $this->getMessage($test, $unit);
-                                $compare = $this->getComparison($unit, $failedMsg);
-
-                                $output = "\n\n";
-                                //$output .= ucfirst($errorType) . ": " . ($testMsg !== "" ? $testMsg : $caseMsg) ."\n\n";
-                                $output .= "Failed on {$trace['file']}:{$trace['line']}\n";
-                                $output .= " → {$trace['code']}\n";
-                                $output .= $this->getMessage($test, $unit) . "\n";
-
-                                if($compare !== "") {
-                                    $output .= $compare . "\n";
-                                }
-                                if ($test->hasValue()) {
-                                    $output .= "\nInput value: " . $this->getValue($test) . "\n";
-                                }
-
-                                $output .= "\n";
-
-                                $validation = $unit->getValidationTitle();
-                                $compare = $unit->hasComparison() ? ": " . $unit->getComparison() : "";
-                                $compare = str_replace('"', "'", $compare);
-
-                                $this->xml->startElement($errorType);
-                                $this->xml->writeAttribute('type',  $type);
-                                $this->xml->writeAttribute('message', $this->hasAssertError() ? $this->getAssertMessage() : $validation . $compare);
-                                $this->xml->writeCdata($output);
-                            }
-
-                            $this->xml->endElement();
-                        }
-                    }
-
+        foreach ($results as [$test, $status, $failure]) {
+            $this->startTestcase($className, $this->getCaseName($test));
+            if ($status === 'skipped') {
+                $this->xml->writeElement('skipped');
+            } elseif ($status !== '') {
+                $type = $this->getType($test);
+                if ($failure !== null) {
+                    [$message, $details] = $failure;
+                    $this->xml->startElement('failure');
+                    $this->writeAttribute('type', $type);
+                    $this->writeAttribute('message', $message);
+                    $this->xml->text($this->xmlText($details));
+                } else {
+                    $this->buildErrors($test, $status, $type);
                 }
+                $this->xml->endElement();
             }
             $this->xml->endElement();
         }
+
         $this->xml->endElement();
     }
 
-
-    /**
-     * Build errors
-     *
-     * @param TestUnit $test
-     * @param string $errorType
-     * @param string $type
-     * @return void
-     */
-    protected function buildErrors(TestUnit $test, string $errorType, string $type): void
+    /** @internal Serialize a failure that prevented discovery or execution from completing. */
+    public function buildRunError(Throwable $exception): void
     {
-        $errorMsg = ($this->isPHPError($test)) ? "PHP Error" : "Unhandled exception";
-        $this->xml->startElement($errorType);
-        $this->xml->writeAttribute('type',  $type);
-        $this->xml->writeAttribute('message', $errorMsg);
-        $this->xml->writeCdata("\n" .$this->getErrorMessage($test));
+        if ($exception === $this->lastReportedException) {
+            return;
+        }
+        $this->startSuite('Unitary run', ['tests' => 1, 'failures' => 0, 'errors' => 1, 'skipped' => 0], 0);
+        $this->startTestcase('Unitary', 'Run aborted');
+        $this->writeException($exception, 'error', get_class($exception));
+        $this->xml->endElement();
+        $this->xml->endElement();
+        $this->xml->endElement();
+    }
+
+    /** @internal Add the report totals to the outer <testsuites> element. */
+    public function writeTotals(XMLWriter $xml): void
+    {
+        $this->writeCounts($xml, $this->counts, $this->duration);
     }
 
     /**
      * {@inheritDoc}
      */
+    #[\Override]
     public function buildNotes(): void
     {
-        if ($this->outputBuffer) {
-            /*
-             $lineLength = 80;
-            $output = wordwrap($this->outputBuffer, $lineLength);
-            $this->xml->startElement('output');
-            $this->xml->writeAttribute('message', $output);
-            $this->xml->endElement();
-             */
+        if (PHP_SAPI === 'cli' && $this->outputBuffer !== '') {
+            fwrite(STDERR, $this->outputBuffer . PHP_EOL);
         }
+    }
+
+    /** @return ''|'failure'|'error'|'skipped' */
+    private function getStatus(TestUnit $test, bool $skip): string
+    {
+        if ($skip) {
+            return 'skipped';
+        }
+        if ($test->isValid()) {
+            return '';
+        }
+        return $test->hasError() ? 'error' : 'failure';
+    }
+
+    /** @param ReportCounts $counts */
+    private function startSuite(string $name, array $counts, float $duration): void
+    {
+        $timestamp = Clock::value('now')->iso();
+        $this->xml->startElement('testsuite');
+        $this->writeAttribute('name', $name);
+        $this->writeCounts($this->xml, $counts, $duration);
+        $this->writeAttribute('timestamp', $timestamp);
+        foreach ($counts as $key => $count) {
+            $this->counts[$key] += $count;
+        }
+        $this->duration += $duration;
+    }
+
+    /** @param ReportCounts $counts */
+    private function writeCounts(XMLWriter $xml, array $counts, float $duration): void
+    {
+        foreach ($counts as $key => $count) {
+            $xml->writeAttribute($key, (string)$count);
+        }
+        $xml->writeAttribute('time', Helpers::formatDuration($duration));
+    }
+
+    private function startTestcase(string $className, string $name): void
+    {
+        $this->xml->startElement('testcase');
+        $this->writeAttribute('classname', $className);
+        $this->writeAttribute('name', $name);
+        // The runner measures the group as a whole.
+        $this->xml->writeAttribute('time', '0.000000');
+    }
+
+    protected function buildErrors(TestUnit $test, string $errorType, string $type): void
+    {
+        $exception = $test->getThrowable()?->getException();
+        if ($exception !== null) {
+            $this->writeException($exception, $errorType, $type);
+        }
+    }
+
+    private function writeException(Throwable $exception, string $status, string $type): void
+    {
+        $this->lastReportedException = $exception;
+        $this->xml->startElement($status);
+        $this->writeAttribute('type', $type);
+        $message = $exception->getMessage();
+        $this->writeAttribute('message', $message);
+        $this->xml->text($this->xmlText(
+            $message . "\n" . $exception->getFile() . ':' . $exception->getLine()
+            . "\n" . $exception->getTraceAsString()
+        ));
+    }
+
+    /** @return array{string, string} Failure message and details. */
+    private function formatValidationFailure(TestUnit $test): array
+    {
+        $rules = [];
+        foreach ($test->getUnits() as $rule) {
+            /** @var TestItem $rule */
+            if (!$rule->isValid()) {
+                $ruleMessage = $rule->getValidationTitle();
+                if ($rule->hasComparison()) {
+                    $ruleMessage .= ': ' . $rule->getComparison();
+                }
+                $rules[] = $ruleMessage;
+            }
+        }
+        $message = (string)$test->getMessage();
+        if ($message === '') {
+            $message = $rules[0] ?? 'Validation failed';
+        }
+
+        $trace = $test->getCodeLine();
+        $details = $message . "\n";
+        if ($trace['file'] !== '') {
+            $details .= "Failed on {$trace['file']}:{$trace['line']}\n";
+            if ($trace['code'] !== '') {
+                $details .= " → {$trace['code']}\n";
+            }
+        }
+        if ($rules !== []) {
+            $details .= implode("\n", $rules) . "\n";
+        }
+        if ($test->hasValue()) {
+            $details .= 'Input value: ' . $this->getValue($test) . "\n";
+        }
+
+        return [$message, $details];
+    }
+
+    private function writeAttribute(string $attribute, string $value): void
+    {
+        $this->xml->writeAttribute($attribute, $this->xmlText($value));
+    }
+
+    private function xmlText(string $value): string
+    {
+        // Replace malformed UTF-8 and forbidden XML 1.0 characters before XMLWriter escapes the text.
+        $flags = ENT_XML1 | ENT_QUOTES;
+        return htmlspecialchars_decode(htmlspecialchars($value, $flags | ENT_SUBSTITUTE | ENT_DISALLOWED, 'UTF-8'), $flags);
     }
 }

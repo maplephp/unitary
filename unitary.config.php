@@ -7,11 +7,12 @@ return [
     //'path' => 'app/Libraries/Unitary/tests/unitary-test.php',
     'type' => "cli",
     'helpController' => "\MaplePHP\Unitary\Console\Controllers\HelpController",
-    'path' => false, // false|string|array<int, string>
+    'path' => false, // false|string
+    'coverage-path' => false, // Optional source file or directory
     'smart-search' => false, // bool
     'errors-only' => false, // bool
     'verbose' => false, // bool
-    'exclude' => false, // false|string|array<int, string>
+    'exclude' => false, // false|string (comma-separated paths)
     'discover-pattern' => false, // string|false (paths (`tests/`) and files (`unitary-*.php`).)
     'show' => false,
     'timezone' => 'UTC',

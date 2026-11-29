@@ -16,16 +16,19 @@ use MaplePHP\Emitron\AbstractConfigProps;
  * - All properties are nullable, indicating they have not been explicitly set.
  * - Null values allow the system to distinguish between "not provided" and "intentionally set".
  * - Do not use array values or multiple data types
+ *
+ * @api
  */
 class ConfigProps extends AbstractConfigProps
 {
+    public ?string $coveragePath = null;
     public ?string $discoverPattern = null;
     public ?string $exclude = null;
     public ?string $show = null;
     public ?string $timezone = null;
     public ?string $locale = null;
     public ?string $type = null;
-	public ?string $path = null;
+    public ?string $path = null;
     public ?int $exitCode = null;
     public ?bool $verbose = null;
     public ?bool $alwaysShowFiles = null;
@@ -42,11 +45,15 @@ class ConfigProps extends AbstractConfigProps
      * @param mixed $value
      * @return void
      */
+    #[\Override]
     protected function propsHydration(string|bool $key, mixed $value): void
     {
         switch ($key) {
             case 'path':
                 $this->path = (!is_string($value) || $value === '') ? null : $value;
+                break;
+            case 'coveragePath':
+                $this->coveragePath = is_string($value) && $value !== '' ? $value : null;
                 break;
             case 'discoverPattern':
                 $this->discoverPattern = (!is_string($value) || $value === '') ? null : $value;
@@ -100,4 +107,14 @@ class ConfigProps extends AbstractConfigProps
         }
     }
 
+    /**
+     * Interpret the values accepted by Emitron's configuration and CLI options.
+     *
+     * @param mixed $value
+     */
+    #[\Override]
+    public function dataToBool(mixed $value): bool
+    {
+        return $value !== null && $value !== false && $value !== 'false';
+    }
 }

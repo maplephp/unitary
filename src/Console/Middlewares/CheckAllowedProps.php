@@ -6,16 +6,21 @@ use Psr\Container\ContainerExceptionInterface;
 use Psr\Container\ContainerInterface;
 use Psr\Container\NotFoundExceptionInterface;
 use MaplePHP\Emitron\Contracts\DispatchConfigInterface;
+use MaplePHP\Http\ResponseFactory;
+use MaplePHP\Prompts\Command;
+use MaplePHP\Unitary\Console\ConsoleBindings;
 use Psr\Http\Server\MiddlewareInterface;
 use Psr\Http\Server\RequestHandlerInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 
+/** @api Default option validation for custom console middleware stacks. */
 class CheckAllowedProps implements MiddlewareInterface
 {
 
     protected DispatchConfigInterface $configs;
     protected array $args;
+    private ContainerInterface $container;
 
     /**
      * Get the active Container instance with the Dependency injector
@@ -26,28 +31,29 @@ class CheckAllowedProps implements MiddlewareInterface
      */
     public function __construct(ContainerInterface $container)
     {
-        $this->args = $container->get("args");
-        $this->configs = $container->get("configuration");
+        $this->container = $container;
+        $this->args = ConsoleBindings::args($container);
+        $this->configs = ConsoleBindings::get($container, 'configuration', DispatchConfigInterface::class);
     }
 
     /**
-     * Will automatically trigger 404 response codes if used prop does not exist
-     * as an option in config prop class, with exception for help and if CLI keyword is empty
+     * Reject unknown options before dispatching the command.
      *
      * @param ServerRequestInterface $request
      * @param RequestHandlerInterface $handler
      * @return ResponseInterface
      */
+    #[\Override]
     public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
     {
-        $cliKeyword = $request->getCliKeyword();
-        $response = $handler->handle($request);
-        foreach ($this->args as $key => $value) {
-            if(!$this->configs->getProps()->hasProp($key) && ($cliKeyword === '' || $key !== "help")) {
-                $response = $response->withStatus(404);
-                break;
+        $props = $this->configs->getProps();
+        foreach (array_keys($this->args) as $key) {
+            if ($key !== 'help' && ($props === null || $props->hasProp((string)$key) === false)) {
+                $command = ConsoleBindings::get($this->container, 'command', Command::class);
+                $command->error("Unknown option --$key.");
+                return (new ResponseFactory($command->getStream()))->createResponse(PHP_SAPI === 'cli' ? 1 : 404);
             }
         }
-        return $response;
+        return $handler->handle($request);
     }
 }
