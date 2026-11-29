@@ -19,10 +19,23 @@ declare(strict_types=1);
 namespace MaplePHP\Unitary\Support\TestUtils;
 
 use ArrayIterator;
-use MaplePHP\Log\InvalidArgumentException;
+use InvalidArgumentException;
 
 final class DataTypeMock
 {
+    private const DEFAULT_VALUES = [
+        'int' => 123456,
+        'float' => 3.14,
+        'string' => "mockString",
+        'bool' => true,
+        'array' => ['item1', 'item2', 'item3'],
+        'object' => null,
+        'resource' => "fopen('php://memory', 'r+')",
+        'callable' => null,
+        'iterable' => null,
+        'null' => null,
+    ];
+
     /**
      * @var array Stores custom default values for data types
      */
@@ -55,18 +68,11 @@ final class DataTypeMock
      */
     public function getMockValues(): array
     {
-        return array_merge([
-            'int' => 123456,
-            'float' => 3.14,
-            'string' => "mockString",
-            'bool' => true,
-            'array' => ['item1', 'item2', 'item3'],
-            'object' => (object)['item1' => 'value1', 'item2' => 'value2', 'item3' => 'value3'],
-            'resource' => "fopen('php://memory', 'r+')",
-            'callable' => fn () => 'called',
-            'iterable' => new ArrayIterator(['a', 'b']),
-            'null' => null,
-        ], $this->defaultArguments);
+        $values = self::DEFAULT_VALUES;
+        $values['object'] = $this->getMockValue('object');
+        $values['callable'] = $this->getMockValue('callable');
+        $values['iterable'] = $this->getMockValue('iterable');
+        return array_replace($values, $this->defaultArguments);
     }
 
     /**
@@ -92,7 +98,7 @@ final class DataTypeMock
     {
         $inst = clone $this;
         foreach ($dataTypeArgs as $key => $value) {
-            $inst = $this->withCustomDefault($key, $value);
+            $inst = $inst->withCustomDefault($key, $value);
         }
         return $inst;
     }
@@ -100,7 +106,6 @@ final class DataTypeMock
 
     /**
      * Sets a custom default value for a specific data type.
-     * If the value is a resource, it will be converted to its string content.
      *
      * @param string $dataType The data type to set the custom default for
      * @param mixed $value The value to set as default for the data type
@@ -109,9 +114,7 @@ final class DataTypeMock
     public function withCustomDefault(string $dataType, mixed $value): self
     {
         $inst = clone $this;
-        if (isset($value) && is_resource($value)) {
-            $value = $this->handleResourceContent($value);
-        }
+        $inst->types = null;
         $inst->defaultArguments[$dataType] = $value;
         return $inst;
     }
@@ -128,12 +131,36 @@ final class DataTypeMock
     public function withCustomBoundDefault(string $key, string $dataType, mixed $value): self
     {
         $inst = clone $this;
-        $tempInst = $this->withCustomDefault($dataType, $value);
         if ($inst->bindArguments === null) {
             $inst->bindArguments = [];
         }
-        $inst->bindArguments[$key][$dataType] = $tempInst->defaultArguments[$dataType];
+        $inst->bindArguments[$key][$dataType] = $value;
         return $inst;
+    }
+
+    public function hasMockValue(string $dataType, string $bindKey): bool
+    {
+        return (isset($this->bindArguments[$bindKey]) && array_key_exists($dataType, $this->bindArguments[$bindKey]))
+            || array_key_exists($dataType, $this->defaultArguments)
+            || array_key_exists($dataType, self::DEFAULT_VALUES);
+    }
+
+    public function getMockValue(string $dataType, ?string $bindKey = null): mixed
+    {
+        if ($bindKey !== null && isset($this->bindArguments[$bindKey])
+            && array_key_exists($dataType, $this->bindArguments[$bindKey])
+        ) {
+            return $this->bindArguments[$bindKey][$dataType];
+        }
+        if (array_key_exists($dataType, $this->defaultArguments)) {
+            return $this->defaultArguments[$dataType];
+        }
+        return match ($dataType) {
+            'object' => (object)['item1' => 'value1', 'item2' => 'value2', 'item3' => 'value3'],
+            'callable' => static fn () => 'called',
+            'iterable' => new ArrayIterator(['a', 'b']),
+            default => self::DEFAULT_VALUES[$dataType],
+        };
     }
 
     /**
@@ -157,7 +184,9 @@ final class DataTypeMock
      */
     public function getDataTypeValue(string $dataType, ?string $bindKey = null): string
     {
-        if (is_string($bindKey) && isset($this->bindArguments[$bindKey][$dataType])) {
+        if ($bindKey !== null && isset($this->bindArguments[$bindKey])
+            && array_key_exists($dataType, $this->bindArguments[$bindKey])
+        ) {
             return self::exportValue($this->bindArguments[$bindKey][$dataType]);
         }
 

@@ -20,15 +20,18 @@ use Psr\Http\Message\StreamInterface;
 use MaplePHP\Prompts\Command;
 use MaplePHP\Unitary\Config\TestConfig;
 use MaplePHP\Unitary\Renders\CliRenderer;
+use MaplePHP\Unitary\Renders\JUnitRenderer;
 use MaplePHP\Unitary\Interfaces\BodyInterface;
 use RuntimeException;
 use Throwable;
 
 final class Unit
 {
-    private ?BodyInterface $handler;
+    private BodyInterface $handler;
     private int $index = 0;
+    /** @var array<int, TestCase> */
     private array $cases = [];
+    private ?int $fileErrorIndex = null;
     private bool $disableAllTests = false;
     private bool $executed = false;
     private string $file = "";
@@ -37,12 +40,18 @@ final class Unit
     private ?string $show = null;
     private bool $verbose = false;
     private bool $alwaysShowFiles = false;
-    private static int $totalPassedTests = 0;
-    private static int $totalTests = 0;
-    private static int $totalErrors = 0;
-    private static int $totalSkippedTests = 0;
-    private static float $totalMemory = 0;
-    private static float $totalDuration = 0;
+    private const EMPTY_TOTALS = [
+        'passed' => 0,
+        'tests' => 0,
+        'failures' => 0,
+        'errors' => 0,
+        'skipped' => 0,
+        'memory' => 0.0,
+        'duration' => 0.0,
+    ];
+    /** @var array{passed: int, tests: int, failures: int, errors: int, skipped: int, memory: float, duration: float} */
+    private static array $totals = self::EMPTY_TOTALS;
+    private static array $runStack = [];
 
     /**
      * Initialize Unit test instance with optional handler
@@ -157,11 +166,13 @@ final class Unit
      */
     public function inheritConfigs(Unit $inst): Unit
     {
-        foreach (get_object_vars($inst) as $prop => $value) {
-            if($prop !== "index" && $prop !== "cases") {
-                $this->$prop = $value;
-            }
-        }
+        $this->handler = $inst->handler;
+        $this->file = $inst->file;
+        $this->showErrorsOnly = $inst->showErrorsOnly;
+        $this->failFast = $inst->failFast;
+        $this->show = $inst->show;
+        $this->verbose = $inst->verbose;
+        $this->alwaysShowFiles = $inst->alwaysShowFiles;
         return $this;
     }
 
@@ -172,7 +183,23 @@ final class Unit
      */
     public static function isSuccessful(): bool
     {
-        return (self::$totalPassedTests === self::$totalTests);
+        return self::$totals['failures'] === 0 && self::$totals['errors'] === 0;
+    }
+
+    /** @internal Start a run shared by all files in one discovery call. */
+    public static function beginRun(): void
+    {
+        self::$runStack[] = self::$runStack === [] ? null : self::$totals;
+        self::$totals = self::EMPTY_TOTALS;
+    }
+
+    /** @internal Keep completed top-level totals available and resume an enclosing run. */
+    public static function endRun(): void
+    {
+        $previous = array_pop(self::$runStack);
+        if ($previous !== null) {
+            self::$totals = $previous;
+        }
     }
 
     /**
@@ -182,7 +209,7 @@ final class Unit
      */
     public static function getPassedTests(): int
     {
-        return self::$totalPassedTests;
+        return self::$totals['passed'];
     }
 
     /**
@@ -192,7 +219,7 @@ final class Unit
      */
     public static function getTotalTests(): int
     {
-        return self::$totalTests;
+        return self::$totals['tests'];
     }
 
     /**
@@ -202,7 +229,7 @@ final class Unit
      */
     public static function getTotalFailed(): int
     {
-        return self::$totalTests-self::$totalPassedTests;
+        return self::$totals['failures'];
     }
 
     /**
@@ -214,7 +241,7 @@ final class Unit
      */
     public static function getTotalErrors(): int
     {
-        return self::$totalErrors;
+        return self::$totals['errors'];
     }
 
     /**
@@ -224,7 +251,7 @@ final class Unit
      */
     public static function getTotalSkipped(): int
     {
-        return self::$totalSkippedTests;
+        return self::$totals['skipped'];
     }
 
     /**
@@ -234,7 +261,7 @@ final class Unit
      */
     public static function incrementErrors(): void
     {
-        self::$totalErrors++;
+        self::$totals['errors']++;
     }
 
     /**
@@ -244,7 +271,7 @@ final class Unit
      */
     public static function getTotalDuration(): float
     {
-        return self::$totalDuration;
+        return self::$totals['duration'];
     }
 
     /**
@@ -254,7 +281,7 @@ final class Unit
      */
     public static function getTotalMemory(): float
     {
-        return self::$totalMemory;
+        return self::$totals['memory'];
     }
 
     /**
@@ -267,6 +294,11 @@ final class Unit
     public function disableAllTest(bool $disable): void
     {
         $this->disableAllTests = $disable;
+    }
+
+    public function isDisabled(): bool
+    {
+        return $this->disableAllTests;
     }
 
     /**
@@ -294,9 +326,9 @@ final class Unit
      */
     public function group(string|TestConfig $message, Closure $expect, ?TestConfig $config = null): void
     {
-        if ($config !== null && !$config->hasSubject()) {
-            $addMessage = ($message instanceof TestConfig && $message->hasSubject()) ? $message->message : $message;
-            $message = $config->withSubject($addMessage);
+        if ($config !== null) {
+            $subject = $message instanceof TestConfig ? (string)$message->message : $message;
+            $message = $config->hasSubject() ? $config : $config->withSubject($subject);
         }
         $this->addCase($message, $expect);
     }
@@ -325,61 +357,100 @@ final class Unit
      */
     public function execute(): bool
     {
-        if ($this->executed || $this->disableAllTests) {
+        if ($this->executed || $this->disableAllTests || $this->cases === []) {
             return false;
         }
-        ob_start();
-        //$countCases = count($this->cases);
         $handler = $this->handler;
-        if (count($this->cases) === 0) {
-            return false;
-        }
         $fileChecksum = md5($this->file);
-        foreach ($this->cases as $index => $row) {
-            if (!($row instanceof TestCase)) {
-                throw new RuntimeException("The @cases (object->array) should return a row with instanceof TestCase.");
+        $bufferLevel = ob_get_level();
+        ob_start();
+        try {
+            foreach ($this->cases as $index => $row) {
+                $checksum = $fileChecksum . $index;
+                $show = $this->show !== null && ($row->getConfig()->select === $this->show || $this->show === $checksum);
+                if ($this->show !== null && !$show && $index !== $this->fileErrorIndex) {
+                    continue;
+                }
+
+                $interruption = null;
+                try {
+                    $row->setFailFast($this->failFast && !$row->getConfig()->skip)->dispatchTest($row);
+                    $results = $row->runDeferredValidations();
+                } catch (Throwable $exception) {
+                    if (!$this->failFast || !($handler instanceof JUnitRenderer)) {
+                        throw $exception;
+                    }
+                    $results = $row->getResults();
+                    $interruption = $exception;
+                }
+                $this->countResults($row);
+
+                if ($interruption === null && $this->showErrorsOnly && !$row->hasFailed() && !($show && $row->getConfig()->skip)) {
+                    continue;
+                }
+                $handler->setCase($row);
+                $handler->setSuitName($this->file);
+                $handler->setChecksum($checksum);
+                $handler->setTests($results);
+                $handler->setShow($show);
+                $handler->setVerbose($this->verbose);
+                $handler->setAlwaysShowFiles($this->alwaysShowFiles);
+                $handler->buildBody();
+                if ($interruption !== null) {
+                    throw $interruption;
+                }
             }
-
-            $row->dispatchTest($row);
-
-            $deferred = $row->runDeferredValidations();
-            $checksum = $fileChecksum . $index;
-            $show = ($row->getConfig()->select === $this->show || $this->show === $checksum);
-
-            if (($this->show !== null) && !$show) {
-                continue;
-            }
-            // Success, no need to try to show errors, continue with the next test
-            if ($this->showErrorsOnly !== false && !$row->hasFailed()) {
-                continue;
-            }
-            $handler->setCase($row);
-            $handler->setSuitName($this->file);
-            $handler->setChecksum($checksum);
-            $handler->setTests($deferred);
-            $handler->setShow($show);
-            $handler->setVerbose($this->verbose);
-            $handler->setAlwaysShowFiles($this->alwaysShowFiles);
-            $handler->buildBody();
-
-            if($row->getHasError()) {
-                self::incrementErrors();
-            }
-
-            // Important to add test from skip as successfully count to make sure that
-            // the total passed tests are correct, and it will not exit with code 1
-            self::$totalPassedTests += ($row->getConfig()->skip) ? $row->getTotal() : $row->getCount();
-            self::$totalSkippedTests += $row->getSkipped();
-            self::$totalTests += $row->getTotal();
-            self::$totalMemory += $row->getMemory();
-            self::$totalDuration += $row->getDuration();
+            $output = $this->closeBuffersAbove($bufferLevel);
+        } finally {
+            $this->closeBuffersAbove($bufferLevel);
         }
-        $out = $handler->outputBuffer();
-        if ($out) {
+        // Legacy renderers may close a buffer while accepting the captured output.
+        $rendererBufferLevel = ob_get_level();
+        ob_start();
+        try {
+            $output = $handler->outputBuffer($output);
+        } finally {
+            $this->closeBuffersAbove($rendererBufferLevel);
+        }
+        if ($output !== '') {
             $handler->buildNotes();
         }
         $this->executed = true;
         return true;
+    }
+
+    private function closeBuffersAbove(int $level): string
+    {
+        $contents = '';
+        while (ob_get_level() > $level) {
+            $flags = ob_get_status()['flags'] ?? null;
+            if (!is_int($flags) || ($flags & PHP_OUTPUT_HANDLER_REMOVABLE) === 0) {
+                break;
+            }
+            $contents = (string)ob_get_clean() . $contents;
+        }
+        return $contents;
+    }
+
+    private function countResults(TestCase $case): void
+    {
+        $skipped = $case->getConfig()->skip;
+        self::$totals['tests'] += $case->getTotal();
+        self::$totals['passed'] += $skipped ? $case->getTotal() : $case->getCount();
+        self::$totals['failures'] += $skipped ? 0 : $case->getFailedCount();
+        self::$totals['errors'] += $skipped ? 0 : $case->getErrors();
+        self::$totals['skipped'] += $case->getSkipped();
+        self::$totals['memory'] += $case->getMemory();
+        self::$totals['duration'] += $case->getDuration();
+    }
+
+    /** @internal Report a file-load error even when --show selects another group. */
+    public function addFileError(Throwable $exception): void
+    {
+        $this->fileErrorIndex = $this->index;
+        $this->group('PHP error', static function () use ($exception) {
+            throw $exception;
+        });
     }
 
     /**

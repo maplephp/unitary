@@ -10,10 +10,10 @@ interface RouterInterface extends RouterDispatchInterface
      * Note: Map will not map to an HTTP method as a map is just what is needed,
      * this is because a CLI router, for example, does not need it.
      *
-     * @param string|array $needles
+     * @param string|array<array-key, array-key> $needles
      * @param array $controller
      * @param array $args
-     * @return $this
+     * @return static
      */
     public function map(string|array $needles, array $controller, array $args = []): self;
 }

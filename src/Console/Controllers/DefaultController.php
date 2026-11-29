@@ -12,6 +12,10 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use MaplePHP\Prompts\Command;
 use MaplePHP\Validate\Validator;
+use MaplePHP\Unitary\Console\ConsoleBindings;
+use MaplePHP\Unitary\Support\Helpers;
+use ReflectionClass;
+use UnexpectedValueException;
 
 abstract class DefaultController
 {
@@ -35,14 +39,18 @@ abstract class DefaultController
     public function __construct(ContainerInterface $container, ResponseInterface $response)
     {
         $this->container = $container;
-        $this->args = $this->container->get("args");
-        $this->props = $this->container->get("props");
-        $this->command = $this->container->get("command");
-        $this->request = $this->container->get("request");
-        $this->configs = $this->container->get("configuration");
-        $defaultPath = $this->container->get("request")->getUri()->getDir();
-        $defaultPath = ($this->configs->getProps()->path !== null) ? $this->configs->getProps()->path : $defaultPath;
-        $this->path = realpath($this->args['path'] ?? $defaultPath);
+        $this->args = ConsoleBindings::args($container);
+        $this->props = ConsoleBindings::props($container);
+        $this->command = ConsoleBindings::get($container, 'command', Command::class);
+        $this->request = ConsoleBindings::get($container, 'request', RequestInterface::class);
+        $this->configs = ConsoleBindings::get($container, 'configuration', DispatchConfigInterface::class);
+        $workingDir = ConsoleBindings::workingDirectory($this->request);
+        $this->path = realpath(ConsoleBindings::testPath(
+            $workingDir,
+            Helpers::projectDirectory($workingDir),
+            $this->args,
+            $this->configs->getProps()
+        ));
         $this->forceShowHelp($response);
     }
 
@@ -58,12 +66,21 @@ abstract class DefaultController
      */
     protected function forceShowHelp(ResponseInterface $response): void
     {
-        if (!Validator::value($response->getStatusCode())->isHttpSuccess()) {
+        if (!Validator::value((string)$response->getStatusCode())->isHttpSuccess()) {
             $props = $this->configs->getProps();
-            $help = ($props->helpController !== null) ?
-                $props->helpController : "\MaplePHP\Unitary\Console\Controllers\HelpController";
-            $help = new $help($this->container, $response->withStatus(200));
-            $help->index();
+            $helpClass = ConsoleBindings::stringProp($props, 'helpController') ?? HelpController::class;
+            if (!class_exists($helpClass)) {
+                throw new UnexpectedValueException("The console help controller '$helpClass' does not exist.");
+            }
+            $controller = new ReflectionClass($helpClass);
+            $help = $controller->getConstructor() === null
+                ? $controller->newInstance()
+                : $controller->newInstance($this->container, $response->withStatus(200));
+            $index = [$help, 'index'];
+            if (!is_callable($index)) {
+                throw new UnexpectedValueException("The console help controller '$helpClass' must provide an index action.");
+            }
+            $index();
             exit(1);
         }
     }

@@ -2,37 +2,61 @@
 
 namespace MaplePHP\Unitary\Console\Controllers;
 
-use MaplePHP\Http\Exceptions\NetworkException;
-use MaplePHP\Http\Exceptions\RequestException;
+use MaplePHP\Http\ResponseFactory;
+use MaplePHP\Http\Uri;
 use MaplePHP\Prompts\Themes\Blocks;
+use MaplePHP\Unitary\Console\Enum\Severity;
 use MaplePHP\Unitary\Console\Services\AuditService;
+use Psr\Http\Message\ResponseInterface;
+use RuntimeException;
+use Throwable;
 
+/**
+ * @psalm-import-type Finding from AuditService
+ * @api Default audit controller for custom console routes.
+ */
 class AuditController extends DefaultController
 {
     /**
-     * Audit CLI index to trigger dependencies or security scanner
+     * CLI status 0 means clean or inventory completed, 1 means findings and 2 means audit failure.
      *
-     * @param AuditService $service
-     * @return void
-     * @throws NetworkException
-     * @throws RequestException
+     * @return ResponseInterface
      */
-    public function index(AuditService $service): void
+    public function index(AuditService $service)
     {
-        switch ($this->props->type) {
-            case "supply-chain":
-            case "dependencies":
-                $this->supplyChain($service);
-                break;
-            case "security":
-            case "severities":
-            case "vulnerabilities":
-            case "cve":
-                $this->vulnerabilityAudit($service);
-                break;
-            default:
-                $this->help();
-                break;
+        $response = (new ResponseFactory($this->command->getStream()))->createResponse(200);
+        if (array_key_exists('help', $this->args)) {
+            $this->help();
+            return $response;
+        }
+        $uri = $this->request->getUri();
+        if ($uri instanceof Uri) {
+            $service = $service->withWorkingDirectory($uri->getDir());
+        }
+
+        try {
+            switch ($this->props?->get('type')) {
+                case "supply-chain":
+                case "dependencies":
+                    $this->supplyChain($service);
+                    return $response;
+                case "security":
+                case "severities":
+                case "vulnerabilities":
+                case "cve":
+                    $findings = $service->getSeverities();
+                    $this->showVulnerabilities($findings);
+                    return $findings === [] ? $response : $response->withStatus(PHP_SAPI === 'cli' ? 1 : 422);
+                default:
+                    if (array_key_exists('type', $this->args)) {
+                        throw new RuntimeException('Expected --type=security or --type=dependencies.');
+                    }
+                    $this->help();
+                    return $response;
+            }
+        } catch (Throwable $exception) {
+            $this->command->error('Audit failed: ' . $exception->getMessage());
+            return $response->withStatus(PHP_SAPI === 'cli' ? 2 : 503);
         }
     }
 
@@ -68,12 +92,17 @@ class AuditController extends DefaultController
      *
      * @param AuditService $service
      * @return void
-     * @throws NetworkException
-     * @throws RequestException
      */
     public function vulnerabilityAudit(AuditService $service): void
     {
-        $cveData = $service->getSeverities();
+        $this->showVulnerabilities($service->getSeverities());
+    }
+
+    /**
+     * @param list<Finding> $cveData
+     */
+    private function showVulnerabilities(array $cveData): void
+    {
         $severityCount = count($cveData);
         $blocks = new Blocks($this->command);
 
@@ -84,11 +113,14 @@ class AuditController extends DefaultController
             $this->command->message("");
             foreach ($cveData as $row) {
                 $blocks->addRow(function (Blocks $inst) use ($row) {
+                    $severity = $row['severity'];
                     return $inst
                         ->addCell("Title", $row['title'])
                         ->addCell("Package", $row['package'])
                         ->addCell("Version", $row['version'])
-                        ->addCell("Severity", $inst->severityLevel($row['severity']->value))
+                        ->addCell("Severity", $severity instanceof Severity
+                            ? $inst->severityLevel($severity->value, $severity->title())
+                            : $severity)
                         ->addCell("CVE ID", $row['id'])
                         ->addCell("Link", $row['link']);
                 });
@@ -103,7 +135,7 @@ class AuditController extends DefaultController
             );
 
         } else {
-            $blocks->addText("All dependencies appear secure.", "green");
+            $blocks->addText("No matching advisories found in Packagist.", "green");
         }
         $this->command->message("");
     }

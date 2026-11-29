@@ -212,11 +212,11 @@ final class MockedMethod
      * This will validate an argument at position
      *
      * @param int $called
-     * @param int $position
+     * @param int|string $position
      * @param mixed $value
      * @return $this
      */
-    public function withArgumentAt(int $position, mixed $value, int $called = 0): self
+    public function withArgumentAt(int|string $position, mixed $value, int $called = 0): self
     {
         $inst = $this;
         $inst->arguments[] = [
@@ -256,9 +256,12 @@ final class MockedMethod
      */
     public function willReturn(mixed ...$value): self
     {
+        if ($value === []) {
+            throw new InvalidArgumentException("Provide at least one value to willReturn().");
+        }
         $inst = $this;
         $inst->hasReturn = true;
-        $inst->return = $value;
+        $inst->return = array_values($value);
         return $inst;
     }
 
@@ -470,7 +473,7 @@ final class MockedMethod
     {
         $inst = $this;
         $inst->parameters[] = [
-            "itemsAreTruthy" => ['hasType', true],
+            "itemsAreTruthy" => ['hasType'],
         ];
         return $inst;
     }
@@ -524,12 +527,15 @@ final class MockedMethod
      * Check if the method parameter at given index location has a default value
      *
      * @param int $paramPosition
-     * @param string $defaultArgValue
+     * @param mixed $defaultArgValue
      * @return $this
      */
-    public function paramHasDefault(int $paramPosition, string $defaultArgValue): self
+    public function paramHasDefault(int $paramPosition, mixed $defaultArgValue): self
     {
         $inst = $this;
+        $inst->parameters[] = [
+            "validateInData" => ["$paramPosition.hasDefault", "equal", [true]],
+        ];
         $inst->parameters[] = [
             "validateInData" => ["$paramPosition.default", "equal", [$defaultArgValue]],
         ];

@@ -4,6 +4,10 @@ namespace MaplePHP\Unitary\Console\Middlewares;
 
 use MaplePHP\Emitron\Configs\ConfigPropsFactory;
 use MaplePHP\Emitron\Contracts\ConfigPropsInterface;
+use MaplePHP\Emitron\Contracts\DispatchConfigInterface;
+use MaplePHP\Emitron\DispatchConfig;
+use MaplePHP\Prompts\Command;
+use MaplePHP\Unitary\Console\ConsoleBindings;
 use Psr\Container\ContainerExceptionInterface;
 use Psr\Container\ContainerInterface;
 use Psr\Container\NotFoundExceptionInterface;
@@ -11,9 +15,11 @@ use Psr\Http\Server\MiddlewareInterface;
 use Psr\Http\Server\RequestHandlerInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
-use MaplePHP\Unitary\Config\ConfigProps;
-use Throwable;
+use MaplePHP\Http\ResponseFactory;
+use InvalidArgumentException;
+use UnexpectedValueException;
 
+/** @api Default configuration loading for custom console middleware stacks. */
 class ConfigPropsMiddleware implements MiddlewareInterface
 {
 
@@ -40,51 +46,45 @@ class ConfigPropsMiddleware implements MiddlewareInterface
      * @throws ContainerExceptionInterface
      * @throws NotFoundExceptionInterface
      */
+    #[\Override]
     public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
     {
-        $this->container->set("props", $this->getInitProps());
+        try {
+            $props = $this->getInitProps();
+        } catch (InvalidArgumentException $exception) {
+            $command = ConsoleBindings::get($this->container, 'command', Command::class);
+            $command->error($exception->getMessage());
+            return (new ResponseFactory($command->getStream()))->createResponse(PHP_SAPI === 'cli' ? 1 : 400);
+        }
+        ConsoleBindings::set($this->container, 'props', $props);
         return $handler->handle($request);
     }
 
-
-    /**
-     * Builds the list of allowed CLI arguments from ConfigProps.
-     *
-     * These properties can be defined either in the configuration file or as CLI arguments.
-     * If invalid arguments are passed, and verbose mode is enabled, an error will be displayed
-     * along with a warning about the unknown properties.
-     *
-     * @return ConfigProps
-     * @throws ContainerExceptionInterface
-     * @throws NotFoundExceptionInterface
-     */
     private function getInitProps(): ConfigPropsInterface
     {
         if ($this->props === null) {
-            $args = $this->container->get("args");
-            $configs = $this->container->get("configuration");
-            $command = $this->container->get("command");
-
-            try {
-                $props = array_merge($configs->getProps()->toArray(), $args);
-                $this->props = ConfigPropsFactory::create($props, $configs->getConfigPropsClass());
-                if ($this->props->hasMissingProps() !== [] && isset($args['verbose'])) {
-                    $command->error('The properties (' .
-                        implode(", ", $this->props->hasMissingProps()) . ') is not exist in ' . get_class($this->props));
-                    $command->message(
-                        "One or more arguments you passed are not recognized as valid options.\n" .
-                        "Check your command parameter syntax for spellings or configuration."
-                    );
-                }
-
-            } catch (Throwable $e) {
-                $this->props = $configs->getProps();
-                if (isset($args['verbose'])) {
-                    $command->error($e->getMessage());
-                    exit(1);
-                }
-            }
+            $args = ConsoleBindings::args($this->container);
+            $configs = ConsoleBindings::get($this->container, 'configuration', DispatchConfigInterface::class);
+            unset($args['help']);
+            $props = array_merge($configs->getProps()?->toArray() ?? [], $args);
+            $this->props = ConfigPropsFactory::create($props, $this->getConfigPropsClass($configs));
         }
         return $this->props;
+    }
+
+    private function getConfigPropsClass(DispatchConfigInterface $configs): ?string
+    {
+        if ($configs instanceof DispatchConfig) {
+            return $configs->getConfigPropsClass();
+        }
+        $getClass = [$configs, 'getConfigPropsClass'];
+        if (!is_callable($getClass)) {
+            throw new UnexpectedValueException('The console configuration must provide a configuration property class.');
+        }
+        $class = $getClass();
+        if ($class !== null && !is_string($class)) {
+            throw new UnexpectedValueException('The console configuration property class must be a string.');
+        }
+        return $class;
     }
 }

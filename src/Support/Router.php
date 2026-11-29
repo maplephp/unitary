@@ -17,12 +17,15 @@ use InvalidArgumentException;
 use Psr\Http\Server\MiddlewareInterface;
 use MaplePHP\Unitary\Interfaces\RouterInterface;
 
+/** @api Used to register routes and middleware in custom router files. */
 class Router implements RouterInterface
 {
     private array $controllers = [];
     private string $needle;
+    /** @var array<array-key, array-key>|null */
     private ?array $mapId = null;
     private array $args;
+    /** @var array<array-key, list<MiddlewareInterface|string>> */
     private array $middlewares = [];
 
     public function __construct(string $needle, array $args)
@@ -34,11 +37,12 @@ class Router implements RouterInterface
     /**
      * Map one or more needles to controller
      *
-     * @param string|array $needles
+     * @param string|array<array-key, array-key> $needles
      * @param array $controller
      * @param array $args Pass custom data to router
-     * @return $this
+     * @return static
      */
+    #[\Override]
     public function map(string|array $needles, array $controller, array $args = []): self
     {
         $inst = clone $this;
@@ -63,7 +67,7 @@ class Router implements RouterInterface
      * Add Middleware to Router
      *
      * @param MiddlewareInterface|string $middleware
-     * @return $this
+     * @return static
      */
     public function with(MiddlewareInterface|string $middleware): self
     {
@@ -71,10 +75,9 @@ class Router implements RouterInterface
             throw new \BadMethodCallException('You need to map a route before calling the with method.');
         }
         $inst = clone $this;
-        foreach ($inst->mapId as $key) {
+        foreach ($this->mapId as $key) {
             $inst->middlewares[$key][] = $middleware;
         }
-        $this->mapId = null;
         return $inst;
     }
 
@@ -84,6 +87,7 @@ class Router implements RouterInterface
      * @param callable $call
      * @return bool
      */
+    #[\Override]
     public function dispatch(callable $call): bool
     {
         if (isset($this->controllers[$this->needle])) {
@@ -91,7 +95,7 @@ class Router implements RouterInterface
             return true;
         }
         if (isset($this->controllers["__404"])) {
-            $call($this->controllers["__404"], $this->args, ($this->middlewares[$this->needle] ?? []), $this->needle);
+            $call($this->controllers["__404"], $this->args, ($this->middlewares["__404"] ?? []), $this->needle);
         }
         return false;
     }

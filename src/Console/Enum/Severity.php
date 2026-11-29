@@ -18,6 +18,7 @@ enum Severity: string
     case Low = "low";
     case Medium = "medium";
     case High = "high";
+    case Critical = "critical";
 
     /**
      * Get severity index from low to high
@@ -30,6 +31,7 @@ enum Severity: string
             self::Low => 0,
             self::Medium => 1,
             self::High => 2,
+            self::Critical => 3,
         };
     }
 

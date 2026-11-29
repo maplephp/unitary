@@ -12,11 +12,8 @@ declare(strict_types=1);
 
 namespace MaplePHP\Unitary\Discovery;
 
-use Closure;
 use ErrorException;
-use MaplePHP\Blunder\ExceptionItem;
-use MaplePHP\Unitary\Support\Helpers;
-use MaplePHP\Unitary\TestCase;
+use RecursiveCallbackFilterIterator;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use RuntimeException;
@@ -25,17 +22,19 @@ use Throwable;
 use UnexpectedValueException;
 use MaplePHP\Blunder\Exceptions\BlunderErrorException;
 use MaplePHP\Blunder\Exceptions\BlunderSoftException;
-use MaplePHP\Blunder\Handlers\CliHandler;
-use MaplePHP\Blunder\Run;
+use MaplePHP\Unitary\Support\Helpers;
 use MaplePHP\Unitary\Unit;
 
 final class TestDiscovery
 {
-    private string $pattern = '*/unitary-*.php';
+    private string $pattern = 'unitary-*.php';
+    private ?string $nestedDirectoryPattern = null;
     private bool $verbose = false;
     private bool $failFast = false;
     private bool $smartSearch = false;
-    private ?array $exclude = null;
+    /** @var list<array{string, bool}> */
+    private array $exclude = [];
+    private int $exitCode = 0;
     private static ?Unit $unitary = null;
 
     /**
@@ -63,8 +62,7 @@ final class TestDiscovery
     }
 
     /**
-     * Enabling smart search; If no tests I found Unitary will try to traverse
-     * backwards until a test is found
+     * If a directory has no matching tests, search parent directories up to the root.
      *
      * @param bool $smartSearch
      * @return $this
@@ -84,7 +82,15 @@ final class TestDiscovery
     public function addExcludePaths(string|array|null $exclude): self
     {
         if ($exclude !== null) {
-            $this->exclude = is_string($exclude) ? explode(', ', $exclude) : $exclude;
+            $this->exclude = [];
+            foreach (is_string($exclude) ? explode(',', $exclude) : $exclude as $path) {
+                $path = $this->normalizePattern(trim((string)$path, " \t\n\r\0\x0B\"'"));
+                $directoryOnly = str_ends_with($path, '/');
+                $path = rtrim($path, '/');
+                if ($path !== '') {
+                    $this->exclude[] = [$path, $directoryOnly];
+                }
+            }
         }
         return $this;
     }
@@ -92,21 +98,23 @@ final class TestDiscovery
     /**
      * Change the default test discovery pattern from `unitary-*.php` to a custom pattern.
      *
-     * Notes:
-     * - Wildcards can be used for paths (`tests/`) and files (`unitary-*.php`).
-     * - If no file extension is specified, `.php` is assumed.
-     * - Only PHP files are supported as test files.
+     * Match filename globs against the basename and paths against the search-relative path.
+     * A directory pattern such as `tests/` finds PHP files in matching directories at any depth.
      *
-     * @param ?string $pattern null value will fall back to the default value
+     * @param ?string $pattern A null value leaves the current pattern unchanged.
      * @return $this
      */
     public function setDiscoverPattern(?string $pattern): self
     {
         if ($pattern !== null) {
-            $pattern = rtrim($pattern, '*');
-            $pattern = ltrim($pattern, '*');
-            $pattern = ltrim($pattern, '/');
-            $this->pattern = "*/" . (!str_ends_with($pattern, '.php') ? rtrim($pattern, '/') . "/*.php" : $pattern);
+            $pattern = $this->normalizePattern($pattern);
+            if (str_ends_with(strtolower($pattern), '.php')) {
+                $this->pattern = $pattern;
+                $this->nestedDirectoryPattern = null;
+            } else {
+                $this->pattern = rtrim($pattern, '/') . '/*.php';
+                $this->nestedDirectoryPattern = '*/' . $this->pattern;
+            }
         }
         return $this;
     }
@@ -118,14 +126,14 @@ final class TestDiscovery
      */
     public function getExitCode(): int
     {
-        return (int)!Unit::isSuccessful();
+        return $this->exitCode;
     }
 
     /**
      * Will Execute all unitary test files
      *
      * @param string $path
-     * @param string|bool $rootDir
+     * @param string|bool $rootDir Base for relative test paths and boundary for smart search.
      * @param callable|null $callback
      * @return void
      * @throws BlunderErrorException
@@ -135,53 +143,45 @@ final class TestDiscovery
      */
     public function executeAll(string $path, string|bool $rootDir = false, ?callable $callback = null): void
     {
-        $rootDir = is_string($rootDir) ? realpath($rootDir) : false;
-        $path = (!$path && $rootDir !== false) ? $rootDir : $path;
-        if ($rootDir !== false && !str_starts_with($path, "/") && !str_starts_with($path, $rootDir)) {
-            $path = $rootDir . "/" . $path;
-        }
-        $files = $this->findFiles($path, $rootDir);
-        if (empty($files) && $this->verbose) {
-            throw new BlunderSoftException("Unitary could not find any test files matching the pattern \"" .
-                $this->pattern . "\" in directory \"" . dirname($path) .
-                "\" and its subdirectories.");
-        } else {
-            foreach ($files as $file) {
-                try {
-                    if (!is_file($file)) {
-                        throw new RuntimeException("File \"$file\" do not exists.");
-                    }
-                    $instance = $callback($file);
-                    if (!$instance instanceof Unit) {
-                        throw new UnexpectedValueException('Callable must return ' . Unit::class);
-                    }
-                    self::$unitary = $instance;
-                    $this->executeUnitFile((string)$file);
-
-                } catch (\Throwable $exception) {
-                    if ($this->failFast) {
-                        throw $exception;
-                    }
-                    self::$unitary->group("PHP error", function (TestCase $case) use ($exception) {
-                        $newInst = $case->createTraceError($exception, trace: [
-                            'file' => $exception->getFile(),
-                            'line' => $exception->getLine(),
-                        ]);
-                        $newInst->incrementError();
-                        return $newInst;
-                    });
-                    self::$unitary->execute();
+        $previousUnit = self::$unitary;
+        Unit::beginRun();
+        try {
+            $root = false;
+            if (is_string($rootDir)) {
+                $root = realpath($rootDir);
+                if ($root === false || !is_dir($root)) {
+                    throw new RuntimeException("Project directory \"$rootDir\" does not exist.");
                 }
-
+                $path = Helpers::resolvePath($path, $root);
             }
+            $files = $this->findFiles($path, $root);
+            if ($files === [] && $this->verbose) {
+                throw new BlunderSoftException("Unitary could not find any test files matching the pattern \"" .
+                    $this->pattern . "\" for path \"$path\".");
+            }
+            $callback ??= static fn(string $file): Unit => (new Unit())->setFile($file);
+            foreach ($files as $file) {
+                $instance = $callback($file);
+                if (!$instance instanceof Unit) {
+                    throw new UnexpectedValueException('Callable must return ' . Unit::class);
+                }
+                self::$unitary = $instance;
+                $this->executeUnitFile($file, $instance);
+            }
+            $this->exitCode = (int)!Unit::isSuccessful();
+        } catch (Throwable $exception) {
+            $this->exitCode = 1;
+            throw $exception;
+        } finally {
+            self::$unitary = $previousUnit;
+            Unit::endRun();
         }
     }
 
     /**
      * Prepares a callable that will include and execute a unit test file in isolation.
      *
-     * Wrapping with Closure achieves:
-     * Scope isolation, $this unbinding, State separation, Deferred execution
+     * The static loader keeps the runner instance and its local variables out of the test file.
      *
      * @param string $file The full path to the test file to require.
      * @return void
@@ -189,19 +189,25 @@ final class TestDiscovery
      * @throws ErrorException
      * @throws Throwable
      */
-    private function executeUnitFile(string $file): void
+    private function executeUnitFile(string $file, Unit $active): void
     {
         $verbose = $this->verbose;
 
-        $unitInst = $this->isolateRequire($file);
-
-        if ($unitInst instanceof Unit) {
-            $unitInst->inheritConfigs(self::$unitary);
-            self::$unitary = $unitInst;
+        try {
+            $unitInst = self::isolateRequire($file);
+            if ($unitInst instanceof Unit) {
+                $active = $unitInst->inheritConfigs($active);
+                self::$unitary = $active;
+            }
+        } catch (Throwable $exception) {
+            if ($this->failFast) {
+                throw $exception;
+            }
+            $active->addFileError($exception);
         }
-        $ok = self::$unitary->execute();
+        $ok = $active->execute();
 
-        if (!$ok && $verbose) {
+        if (!$ok && $verbose && !$active->isDisabled()) {
 			throw new BlunderSoftException("Could not find any tests inside the test file: $file\n\nPossible causes:\n" .
 				"  • There are no test in test group/case.\n" .
 				"  • Unitary could not locate the Unit instance.\n" .
@@ -214,143 +220,134 @@ final class TestDiscovery
     /**
      * Isolate the required file and keep $this out of scope
      *
-     * @param $file
+     * @param string $file
      * @return mixed
      */
-    private function isolateRequire($file): mixed
+    private static function isolateRequire(string $file): mixed
     {
-        return (static function (string $f) {
-            return require $f;
-        })($file);
+        // A file can disappear after discovery, before its turn to run.
+        if (!is_file($file)) {
+            throw new RuntimeException("Test file \"$file\" does not exist.");
+        }
+        return require $file;
     }
 
     /**
-     * Will Scan and find all unitary test files
-     *
-     * @param string $path
-     * @param string|false $rootDir
-     * @return array
+     * Find explicit test files or search within the requested directory.
+     * @return list<string>
      */
-    private function findFiles(string $path, string|bool $rootDir = false): array
+    private function findFiles(string $path, string|false $rootDir): array
     {
+        $directory = realpath($path);
+        if ($directory === false) {
+            throw new RuntimeException("Test path \"$path\" does not exist.");
+        }
+
+        $rootPrefix = $rootDir === false ? null : rtrim($rootDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+        if (is_file($directory)) {
+            $isPhp = strtolower(pathinfo($path, PATHINFO_EXTENSION)) === 'php';
+            // A matching test file remains a single-file run with smart search enabled.
+            if ($isPhp && (!$this->smartSearch || $this->matchesTestFile($path, $directory, $rootPrefix))) {
+                return [$directory];
+            }
+            if (!$this->smartSearch) {
+                throw new RuntimeException("Test file \"$path\" must be a PHP file.");
+            }
+            // An editor can supply a source file as the starting point for smart search.
+            $directory = dirname($directory);
+        }
+        if (!is_dir($directory)) {
+            throw new RuntimeException("Test path \"$path\" must be a directory or PHP file.");
+        }
+
+        // A target outside the project may be scanned directly, with no upward search.
+        while (true) {
+            $files = $this->scanDirectory($directory);
+            if ($files !== [] || !$this->smartSearch || $rootPrefix === null || $directory === $rootDir ||
+                !str_starts_with($directory, $rootPrefix)) {
+                return $files;
+            }
+            $directory = dirname($directory);
+        }
+    }
+
+    private function matchesTestFile(string $path, string $realPath, ?string $rootPrefix): bool
+    {
+        if (str_contains($this->pattern, '/') && $rootPrefix !== null && str_starts_with($realPath, $rootPrefix)) {
+            return $this->matchesPattern($this->relativePath($realPath, strlen($rootPrefix)), basename($rootPrefix));
+        }
+        return $this->matchesPattern(basename($path), basename(dirname($realPath)));
+    }
+
+    private function matchesPattern(string $name, string $searchDirectoryName): bool
+    {
+        return fnmatch($this->pattern, $name) ||
+            ($this->nestedDirectoryPattern !== null && (fnmatch($this->nestedDirectoryPattern, $name) ||
+                fnmatch($this->pattern, $searchDirectoryName . '/' . $name)));
+    }
+
+    /**
+     * Skip excluded directories before descending, keeping the filesystem iteration order.
+     * @return list<string>
+     */
+    private function scanDirectory(string $path): array
+    {
+        if (str_contains($path . DIRECTORY_SEPARATOR, DIRECTORY_SEPARATOR . 'vendor' . DIRECTORY_SEPARATOR)) {
+            return [];
+        }
+
+        $vendors = Helpers::vendorDirectories();
+        foreach ($vendors as $vendor => $_) {
+            if ($path === $vendor || str_starts_with($path, $vendor . DIRECTORY_SEPARATOR)) {
+                return [];
+            }
+        }
+
+        $pathLength = strlen(rtrim($path, DIRECTORY_SEPARATOR)) + 1;
+        $relativePaths = str_contains($this->pattern, '/');
+        $searchDirectoryName = basename($path);
+        $directories = new RecursiveDirectoryIterator($path, RecursiveDirectoryIterator::CURRENT_AS_FILEINFO | RecursiveDirectoryIterator::SKIP_DOTS);
+        $filtered = new RecursiveCallbackFilterIterator($directories, function (SplFileInfo|string $file) use ($pathLength, $vendors): bool {
+            if (!$file instanceof SplFileInfo) {
+                return false;
+            }
+            if (isset($vendors[$file->getPathname()]) || ($file->getFilename() === 'vendor' && $file->isDir())) {
+                return false;
+            }
+            return $this->exclude === [] || !$this->isExcluded($file, $pathLength);
+        });
+
         $files = [];
-        $realDir = realpath($path);
-        if ($realDir === false) {
-            throw new RuntimeException("Directory \"$path\" does not exist. Try using a absolut path!");
-        }
-
-        if (is_file($path) && str_starts_with(basename($path), "unitary-")) {
-            $files[] = $path;
-        } else {
-            if (is_file($path)) {
-                $path = dirname($path) . "/";
+        /** @var SplFileInfo $file */
+        foreach (new RecursiveIteratorIterator($filtered) as $file) {
+            $name = $relativePaths ? $this->relativePath($file->getPathname(), $pathLength) : $file->getFilename();
+            if ($this->matchesPattern($name, $searchDirectoryName) && $file->isFile()) {
+                $files[] = $file->getPathname();
             }
-            if (is_dir($path)) {
-                $files += $this->getFileIterateReclusive($path);
-            }
-        }
-
-        // If smart search flag then step back if no test files have been found and try again
-        if ($rootDir !== false && count($files) <= 0 && $this->smartSearch) {
-            $path = (string)realpath($path . "/..") . "/";
-
-            return $this->findFiles($path, $rootDir);
         }
         return $files;
     }
 
-    /**
-     * Get exclude parameter
-     *
-     * @return array
-     */
-    private function exclude(): array
+    private function isExcluded(SplFileInfo $file, int $pathLength): bool
     {
-        $excl = [];
-        if ($this->exclude !== null && $this->exclude !== []) {
-            foreach ($this->exclude as $file) {
-                $file = str_replace(['"', "'"], "", $file);
-                $new = trim($file);
-                $lastChar = substr($new, -1);
-                if ($lastChar === DIRECTORY_SEPARATOR) {
-                    $new .= "*";
-                }
-                $excl[] = trim($new);
-            }
-        }
-        return $excl;
-    }
-
-    /**
-     * Validate an exclude path
-     *
-     * @param array $exclArr
-     * @param string $relativeDir
-     * @param string $file
-     * @return bool
-     */
-    private function findExcluded(array $exclArr, string $relativeDir, string $file): bool
-    {
-        $file = $this->getNaturalPath($file);
-        foreach ($exclArr as $excl) {
-            $relativeExclPath = $this->getNaturalPath($relativeDir . DIRECTORY_SEPARATOR . (string)$excl);
-            if (fnmatch($relativeExclPath, $file)) {
+        $path = $this->relativePath($file->getPathname(), $pathLength);
+        foreach ($this->exclude as [$pattern, $directoryOnly]) {
+            if (fnmatch($pattern, $path) && (!$directoryOnly || $file->isDir())) {
                 return true;
             }
         }
         return false;
     }
 
-
-    /**
-     * Iterate files that match the expected patterns
-     *
-     * @param string $path
-     * @return array
-     */
-    private function getFileIterateReclusive(string $path): array
+    private function relativePath(string $path, int $pathLength): string
     {
-        $files = [];
-        $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($path));
-        /** @var string $pattern */
-        foreach ($iterator as $file) {
-            if (($file instanceof SplFileInfo) && fnmatch($this->pattern, $file->getPathname()) &&
-                ($this->exclude !== null || !str_contains($file->getPathname(), DIRECTORY_SEPARATOR . "vendor" . DIRECTORY_SEPARATOR))) {
-                if (!$this->findExcluded($this->exclude(), $path, $file->getPathname())) {
-                    $files[] = $file->getPathname();
-                }
-            }
-        }
-        return $files;
+        return str_replace(DIRECTORY_SEPARATOR, '/', substr($path, $pathLength));
     }
 
-    /**
-     * Get a path as a natural path
-     *
-     * @param string $path
-     * @return string
-     */
-    private function getNaturalPath(string $path): string
+    private function normalizePattern(string $pattern): string
     {
-        return str_replace("\\", "/", $path);
-    }
-
-    /**
-     * Initialize Blunder error handler
-     *
-     * @return void
-     */
-    protected function runBlunder(): void
-    {
-        $run = new Run(new CliHandler());
-        $run->severity()
-            ->excludeSeverityLevels([E_USER_WARNING, E_NOTICE, E_USER_NOTICE, E_DEPRECATED, E_USER_DEPRECATED])
-            ->redirectTo(function () {
-                // Let PHP’s default error handler process excluded severities
-                return false;
-            });
-        $run->setExitCode(1);
-        $run->load();
+        $pattern = ltrim(str_replace(DIRECTORY_SEPARATOR, '/', $pattern), '/');
+        return str_starts_with($pattern, './') ? substr($pattern, 2) : $pattern;
     }
 
     /**
@@ -364,7 +361,7 @@ final class TestDiscovery
      */
     public static function getUnitaryInst(bool $initIfNull = false): ?Unit
     {
-        if ($initIfNull) {
+        if ($initIfNull && self::$unitary === null) {
             self::$unitary = new Unit();
         }
         return self::$unitary;
