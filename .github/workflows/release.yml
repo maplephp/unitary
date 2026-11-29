@@ -2,24 +2,39 @@ name: Publish GitHub release
 
 on:
   push:
+    branches: [codex/repair-v3-release-notes]
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Stable annotated tag to publish or update
+        required: true
+        type: string
 
 jobs:
   release:
-    if: github.event.created
+    if: github.event_name == 'workflow_dispatch' || github.event.created
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
       - name: Publish the annotated tag's release notes
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref == 'refs/heads/codex/repair-v3-release-notes' && 'v3.0.0' || inputs.tag || github.ref_name }}
+        shell: bash
         run: |
-          if ! gh release view "$RELEASE_TAG" > /dev/null; then
-            gh release create "$RELEASE_TAG" --verify-tag --title "Unitary ${RELEASE_TAG#v}" --notes-from-tag
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag_sha=$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq 'select(.object.type == "tag") | .object.sha')
+          if [[ -z "$tag_sha" ]]; then
+            echo "Release notes require an annotated tag." >&2
+            exit 1
+          fi
+          notes="$RUNNER_TEMP/release-notes.md"
+          gh api "repos/$GH_REPO/git/tags/$tag_sha" --jq '.message' > "$notes"
+          if gh release view "$RELEASE_TAG" > /dev/null; then
+            gh release edit "$RELEASE_TAG" --notes-file "$notes"
+          else
+            gh release create "$RELEASE_TAG" --verify-tag --title "Unitary ${RELEASE_TAG#v}" --notes-file "$notes"
           fi
