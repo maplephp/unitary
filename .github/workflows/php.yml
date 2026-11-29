@@ -22,7 +22,7 @@ jobs:
           - php: '8.4'
             coverage: xdebug
     env:
-      COMPOSER_ROOT_VERSION: 2.x-dev
+      COMPOSER_ROOT_VERSION: 3.x-dev
 
     steps:
       - uses: actions/checkout@v4
