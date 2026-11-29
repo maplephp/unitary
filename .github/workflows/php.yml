@@ -47,6 +47,13 @@ jobs:
           XDEBUG_MODE: 'off'
         run: php bin/unitary
 
+      - name: Run errors-only suite with terminal formatting
+        if: matrix.php == '8.4' && matrix.coverage == 'none'
+        env:
+          TERM: xterm-256color
+          XDEBUG_MODE: 'off'
+        run: ./bin/unitary --errors-only
+
       - name: Test the lowest supported Validate release
         if: matrix.php == '8.2'
         env:

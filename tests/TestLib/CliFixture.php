@@ -11,6 +11,21 @@ use RuntimeException;
 
 final class CliFixture
 {
+    public static function plainText(string $output): string
+    {
+        return preg_replace('/\x1b\[[0-9;]*m/', '', $output);
+    }
+
+    /** @return array{int, int, int, int}|null Tests, failures, errors and skipped groups. */
+    public static function summary(string $output): ?array
+    {
+        $pattern = '/^Tests: (\d+) [.•] Failures: (\d+) [.•] Errors: (\d+) [.•] Skipped: (\d+)\h*\r?$/mu';
+        if (!preg_match($pattern, self::plainText($output), $matches)) {
+            return null;
+        }
+        return [(int)$matches[1], (int)$matches[2], (int)$matches[3], (int)$matches[4]];
+    }
+
     public static function withFiles(array $fixtures, Closure $test): void
     {
         $directory = tempnam(sys_get_temp_dir(), 'maple-unitary-');

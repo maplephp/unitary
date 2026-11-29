@@ -3,6 +3,7 @@
 use MaplePHP\Unitary\Expect;
 use MaplePHP\Unitary\TestCase;
 use MaplePHP\Unitary\Support\Router;
+use MaplePHP\Unitary\Tests\CliFixture;
 
 require_once __DIR__ . '/TestLib/CliFixture.php';
 $withFixtures = \MaplePHP\Unitary\Tests\CliFixture::withFiles(...);
@@ -98,7 +99,7 @@ group('Discovery matches test filenames and relative paths', static function (Te
         ] as [$count, $options]) {
             [$exit, $output, $stderr] = $runPhp("$directory/unitary-reference", [$cli, ...$options]);
             $case->expect($exit)->isEqualTo(0)->validate(implode(' ', $options) . $stderr);
-            $case->expect((bool)preg_match("/Tests: $count .* Failures: 0 .* Errors: 0/", $output))->isTrue()->validate(implode(' ', $options));
+            $case->expect(CliFixture::summary($output))->isEqualTo([$count, 0, 0, 0])->validate(implode(' ', $options));
         }
     });
 });
@@ -112,7 +113,7 @@ return $unit;
 PHP], static function ($directory) use ($case, $runPhp, $cli) {
         [$exit, $stdout] = $runPhp($directory, [$cli, '--verbose']);
         $case->expect($exit)->isEqualTo(0)->validate();
-        $case->expect(str_contains($stdout, 'Tests: 0 . Failures: 0 . Errors: 0'))->isTrue()->validate();
+        $case->expect(CliFixture::summary($stdout))->isEqualTo([0, 0, 0, 0])->validate();
     });
 });
 
@@ -129,7 +130,7 @@ group(TestConfig::make('second'), $test, $select);
 PHP], static function ($directory) use ($case, $runPhp, $cli) {
         [$exit, $stdout] = $runPhp($directory, [$cli, '--show=choice']);
         $case->expect($exit)->isEqualTo(0)->validate();
-        $case->expect(str_contains($stdout, 'Tests: 2 . Failures: 0 . Errors: 0'))->isTrue()->validate();
+        $case->expect(CliFixture::summary($stdout))->isEqualTo([2, 0, 0, 0])->validate();
     });
 });
 
@@ -145,7 +146,7 @@ PHP,
     ], static function ($directory) use ($case, $runPhp, $cli) {
         [$exit, $output] = $runPhp($directory, [$cli]);
         $case->expect($exit)->isEqualTo(0)->validate();
-        $case->expect(str_contains($output, 'Tests: 1 . Failures: 0 . Errors: 0'))->isTrue()->validate();
+        $case->expect(CliFixture::summary($output))->isEqualTo([1, 0, 0, 0])->validate();
     });
 });
 
@@ -182,7 +183,7 @@ group('Smart search uses source-file anchors and stops at the project root', sta
         ] as [$count, $cwd, $options]) {
             [$exit, $output] = $runPhp($cwd, [$cli, '--smart-search', ...$options]);
             $case->expect($exit)->isEqualTo(0)->validate();
-            $case->expect((bool)preg_match("/Tests: $count .* Failures: 0 .* Errors: 0/", $output))->isTrue()->validate();
+            $case->expect(CliFixture::summary($output))->isEqualTo([$count, 0, 0, 0])->validate();
         }
         [$exit, $output] = $runPhp("$directory/workspace/project/src", [$cli, '--path=README.txt']);
         $case->expect($exit)->isEqualTo(1)->validate();
@@ -217,7 +218,7 @@ PHP], static function ($directory) use ($case, $runPhp, $cli) {
             [$exit, $output, $stderr] = $runPhp($directory, ['-d', "zend.assertions=$assertions", $cli]);
             $case->expect($exit)->isEqualTo(1)->validate("Exit with zend.assertions=$assertions");
             $case->expect($stderr)->isEqualTo('')->validate();
-            $case->expect((bool)preg_match('/Tests: 6 .* Failures: 3 .* Errors: 0/', $output))->isTrue()->validate();
+            $case->expect(CliFixture::summary($output))->isEqualTo([6, 3, 0, 0])->validate();
             $case->expect(str_contains($output, 'soft boundary') && str_contains($output, 'continued group output'))->isTrue()->validate();
             $case->expect(str_contains($output, 'unreachable'))->isFalse()->validate();
         }
@@ -261,14 +262,15 @@ PHP,
     ], static function ($directory) use ($case, $runPhp, $cli) {
         [$exit, $output] = $runPhp($directory, ['-d', 'zend.assertions=1', $cli, '--errors-only', '--path=unitary-matrix.php']);
         $case->expect($exit)->isEqualTo(1)->validate();
-        $case->expect((bool)preg_match('/Tests: 10 .* Failures: 2 .* Errors: 5/', $output))->isTrue()->validate();
+        $case->expect(CliFixture::summary($output))->isEqualTo([10, 2, 5, 0])->validate();
+        $output = CliFixture::plainText($output);
         $case->expect(str_contains($output, 'quiet pass'))->isFalse()->validate();
         foreach (['Error: named check', 'Failure: ordinary failure', 'native assertion detail', 'first deferred exception', 'second deferred exception'] as $marker) {
             $case->expect(str_contains($output, $marker))->isTrue()->validate($marker);
         }
         [$exit, $output] = $runPhp($directory, [$cli, '--show=chosen', '--errors-only']);
         $case->expect($exit)->isEqualTo(1)->validate();
-        $case->expect((bool)preg_match('/Tests: 2 .* Failures: 0 .* Errors: 1 .* Skipped: 1/', $output))->isTrue()->validate();
+        $case->expect(CliFixture::summary($output))->isEqualTo([2, 0, 1, 1])->validate();
         $case->expect(str_contains($output, 'selected skip output') && str_contains($output, 'file load diagnostic'))->isTrue()->validate();
         $case->expect(str_contains($output, 'unexpected unselected output'))->isFalse()->validate();
 
