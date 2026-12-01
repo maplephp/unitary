@@ -29,11 +29,11 @@
     "composer/semver": "^3.4",
     "maplephp/blunder": "^1.3 || ^2.0",
     "maplephp/dto": "^3.1",
-    "maplephp/emitron": "^1.0",
-    "maplephp/http": "^2.0",
+    "maplephp/emitron": "^1.2.4",
+    "maplephp/http": "^2.1",
     "maplephp/validate": "^2.0.1",
     "maplephp/prompts": "^1.2",
-    "maplephp/container": "^2.0",
+    "maplephp/container": "^2.1",
     "maplephp/cache": "^2.0"
   },
   "suggest": {
