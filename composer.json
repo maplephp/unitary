@@ -27,7 +27,7 @@
   "require": {
     "php": ">=8.2",
     "composer/semver": "^3.4",
-    "maplephp/blunder": "^1.3",
+    "maplephp/blunder": "^1.3 || ^2.0",
     "maplephp/dto": "^3.1",
     "maplephp/emitron": "^1.0",
     "maplephp/http": "^2.0",
