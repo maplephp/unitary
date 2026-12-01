@@ -1,5 +1,6 @@
 <?php
 
+use MaplePHP\Blunder\Run;
 use MaplePHP\Unitary\Expect;
 use MaplePHP\Unitary\TestCase;
 use MaplePHP\Unitary\Support\Router;
@@ -306,6 +307,34 @@ PHP], static function ($directory) use ($case, $runPhp, $cli) {
     });
 });
 
+group('The CLI middleware retains the last PHP diagnostic when Blunder can ignore it at shutdown', static function (TestCase $case) use ($withFixtures, $runPhp) {
+    $withFixtures(['probe.php' => <<<'PHP'
+use MaplePHP\Blunder\HttpMessaging;
+use MaplePHP\Http\Response;
+use MaplePHP\Http\Stream;
+use MaplePHP\Unitary\Console\Middlewares\CliInitMiddleware;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
+use Psr\Http\Server\RequestHandlerInterface;
+
+require $argv[1];
+$handler = new class implements RequestHandlerInterface {
+    public function handle(ServerRequestInterface $request): ResponseInterface
+    {
+        @trigger_error('local diagnostic', E_USER_NOTICE);
+        return new Response(new Stream(Stream::TEMP), status: 0);
+    }
+};
+$response = (new CliInitMiddleware())->process((new HttpMessaging())->request(), $handler);
+echo json_encode([$response->getStatusCode(), error_get_last()['message'] ?? null], JSON_THROW_ON_ERROR);
+PHP], static function (string $directory) use ($case, $runPhp) {
+        [$exit, $stdout, $stderr] = $runPhp($directory, ['probe.php', dirname(__DIR__) . '/vendor/autoload.php']);
+        $lastMessage = method_exists(Run::class, 'register') ? 'local diagnostic' : null;
+        $case->expect([$exit, $stderr])->isEqualTo([0, ''])->validate();
+        $case->expect(json_decode($stdout, true, flags: JSON_THROW_ON_ERROR))->isEqualTo([200, $lastMessage])->validate();
+    });
+});
+
 group('Throwable checks evaluate each explicit input once', static function (TestCase $case) {
     $calls = 0;
     $operation = static function () use (&$calls): void {
@@ -514,7 +543,12 @@ PHP_FIXTURE,
         $withFixtures(['unitary-warning.php' => <<<'PHP_FIXTURE'
 group('PHP warning', function () {
     echo 'before warning <output>';
-    file_get_contents(__DIR__ . '/missing.txt');
+    try {
+        file_get_contents(__DIR__ . '/missing.txt');
+    } catch (\MaplePHP\Blunder\Exceptions\BlunderErrorException $exception) {
+        echo $exception->getPrettyMessage() === $exception->getMessage() ? 'legacy warning handler' : 'native Blunder warning handler';
+        throw $exception;
+    }
 });
 group('passing group', function ($case) {
     echo 'after warning <output>';
@@ -527,8 +561,10 @@ PHP_FIXTURE
             $report = $readReport($case, $stdout, [2, 0, 1, 0]);
             $error = $report->xpath('testsuite[@name="PHP warning"]/testcase/error')[0];
             $case->expect(str_contains((string)$error['message'], 'missing.txt'))->isTrue()->validate();
-            $case->expect(str_contains((string)$error, 'unitary-warning.php:4'))->isTrue()->validate();
+            $case->expect(str_contains((string)$error, 'unitary-warning.php:5'))->isTrue()->validate();
             $case->expect(str_contains($stderr, 'before warning <output>') && str_contains($stderr, 'after warning <output>'))->isTrue()->validate();
+            $handler = method_exists(Run::class, 'register') ? 'native Blunder warning handler' : 'legacy warning handler';
+            $case->expect(str_contains($stderr, $handler))->isTrue()->validate($handler);
         });
     });
 
