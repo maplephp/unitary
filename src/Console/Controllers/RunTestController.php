@@ -4,6 +4,7 @@ namespace MaplePHP\Unitary\Console\Controllers;
 
 use MaplePHP\Blunder\Exceptions\BlunderErrorException;
 use MaplePHP\Blunder\Exceptions\BlunderSoftException;
+use MaplePHP\Blunder\Run;
 use MaplePHP\DTO\Format\Clock;
 use MaplePHP\Unitary\Console\ConsoleBindings;
 use MaplePHP\Unitary\Renders\CliRenderer;
@@ -49,7 +50,12 @@ class RunTestController extends DefaultController
     }
 
     /**
-     * Main test runner
+     * Run tests and serialize the results as JUnit XML. In CLI, send captured test output to STDERR.
+     *
+     * @param RunTestService $service Service that discovers and executes tests with the JUnit renderer.
+     * @return ResponseInterface Command response with the serialized XML in its body.
+     * @throws BlunderSoftException If the XMLWriter extension is unavailable.
+     * @throws \RuntimeException If the serialized XML cannot be written to the response body.
      */
     protected function runJUnit(RunTestService $service): ResponseInterface
     {
@@ -66,17 +72,22 @@ class RunTestController extends DefaultController
         $bufferLevel = ob_get_level();
         $output = '';
         ob_start();
-        // Blunder clears every output buffer before turning a PHP warning into an exception.
-        set_error_handler(static function (int $severity, string $message, string $file, int $line): bool {
-            if ((error_reporting() & $severity) === 0) {
-                return false;
-            }
-            throw new BlunderErrorException($message, 0, $severity, $file, $line);
-        }, E_WARNING | E_USER_ERROR | E_RECOVERABLE_ERROR);
+        // Blunder 1.3 clears output buffers when converting a PHP warning to an exception.
+        $needsLegacyWarningHandler = !method_exists(Run::class, 'register');
+        if ($needsLegacyWarningHandler) {
+            set_error_handler(static function (int $severity, string $message, string $file, int $line): bool {
+                if ((error_reporting() & $severity) === 0) {
+                    return false;
+                }
+                throw new BlunderErrorException($message, 0, $severity, $file, $line);
+            }, E_WARNING | E_USER_ERROR | E_RECOVERABLE_ERROR);
+        }
         try {
             $response = $service->run($handler);
         } finally {
-            restore_error_handler();
+            if ($needsLegacyWarningHandler) {
+                restore_error_handler();
+            }
             while (ob_get_level() > $bufferLevel) {
                 $flags = ob_get_status()['flags'] ?? 0;
                 if (!is_int($flags) || ($flags & PHP_OUTPUT_HANDLER_REMOVABLE) === 0) {
